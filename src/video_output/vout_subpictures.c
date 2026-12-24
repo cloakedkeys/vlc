@@ -1826,7 +1826,7 @@ static void * spu_PrerenderThread(void *priv)
              }
         }
         vlc_vector_remove(&sys->prerender.vector, i_idx);
-        memcpy(chroma_list, sys->prerender.chroma_list, SPU_CHROMALIST_COUNT);
+        memcpy(chroma_list, sys->prerender.chroma_list, sizeof(chroma_list));
         fmtdst = sys->prerender.fmtdst;
         fmtsrc = sys->prerender.fmtsrc;
 
