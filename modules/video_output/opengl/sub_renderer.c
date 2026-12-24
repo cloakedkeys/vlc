@@ -48,6 +48,7 @@ typedef struct {
     GLsizei  height;
 
     float    alpha;
+    bool     premultiplied;
 
     float    top;
     float    left;
@@ -77,7 +78,7 @@ struct vlc_gl_sub_renderer
     } aloc;
     struct {
         GLint sampler;
-        GLint alpha;
+        GLint scale;
     } uloc;
 
     GLuint *buffer_objects;
@@ -102,7 +103,7 @@ FetchLocations(struct vlc_gl_sub_renderer *sr)
 #define GET_ULOC(x, str) GET_LOC(Uniform, x, str)
 #define GET_ALOC(x, str) GET_LOC(Attrib, x, str)
     GET_ULOC(sr->uloc.sampler, "sampler");
-    GET_ULOC(sr->uloc.alpha, "alpha");
+    GET_ULOC(sr->uloc.scale, "scale");
     GET_ALOC(sr->aloc.vertex_pos, "vertex_pos");
     GET_ALOC(sr->aloc.tex_coords_in, "tex_coords_in");
 
@@ -172,16 +173,14 @@ vlc_gl_sub_renderer_New(vlc_gl_t *gl, const struct vlc_gl_api *api,
         "#endif\n"
 
         "uniform sampler2D sampler;\n"
-        "uniform float alpha;\n"
+        "uniform vec4 scale;\n"
         "#if __VERSION__ < 300\n"
           "varying vec2 tex_coords;\n"
         "#else\n"
           "in vec2 tex_coords;\n"
         "#endif\n"
         "void main() {\n"
-        "  vec4 color = vlc_texture(sampler, tex_coords);\n"
-        "  color.a *= alpha;\n"
-        "  FragColor = color;\n"
+        "  FragColor = vlc_texture(sampler, tex_coords) * scale;\n"
         "}\n";
 
     char *glsl_version = NULL;
@@ -302,6 +301,8 @@ vlc_gl_sub_renderer_Prepare(struct vlc_gl_sub_renderer *sr,
             glr->tex_width  = (float) r->p_picture->format.i_visible_width  / glr->width;
             glr->tex_height = (float) r->p_picture->format.i_visible_height / glr->height;
             glr->alpha  = (float)r->i_alpha / 255;
+            glr->premultiplied = r->p_picture->format.i_chroma
+                              == VLC_CODEC_RGBA_PREMULTIPLIED;
             glr->left   =  2.0 * (r->place.x                  ) / sr->output_width  - 1.0;
             glr->top    = -2.0 * (r->place.y                  ) / sr->output_height + 1.0;
             glr->right  =  2.0 * (r->place.x + r->place.width ) / sr->output_width  - 1.0;
@@ -375,7 +376,6 @@ vlc_gl_sub_renderer_Draw(struct vlc_gl_sub_renderer *sr)
     vt->UseProgram(sr->program_id);
 
     vt->Enable(GL_BLEND);
-    vt->BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     vt->Viewport(0, 0, sr->output_width, sr->output_height);
 
@@ -492,7 +492,11 @@ vlc_gl_sub_renderer_Draw(struct vlc_gl_sub_renderer *sr)
                 assert(glr->texture != 0);
         vt->BindTexture(interop->tex_target, glr->texture);
 
-        vt->Uniform1f(sr->uloc.alpha, glr->alpha);
+        const GLfloat color_scale = glr->premultiplied ? glr->alpha : 1.f;
+        vt->Uniform4f(sr->uloc.scale, color_scale, color_scale, color_scale,
+                      glr->alpha);
+        vt->BlendFunc(glr->premultiplied ? GL_ONE : GL_SRC_ALPHA,
+                      GL_ONE_MINUS_SRC_ALPHA);
 
         vt->BindBuffer(GL_ARRAY_BUFFER, sr->buffer_objects[2 * i]);
         static_assert(sizeof(textureCoordNormal) == sizeof(textureCoord90),
