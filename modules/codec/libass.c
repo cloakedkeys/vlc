@@ -619,19 +619,29 @@ static void CompositorClearPictures( decoder_sys_t *p_sys )
     p_sys->i_pictures = 0;
 }
 
-static picture_t *CompositorCopy( const ASS_Region *p_src, video_format_t fmt )
+static void CompositorDestroyPicture( picture_t *p_picture )
 {
-    fmt.i_width  = fmt.i_visible_width  = p_src->w;
-    fmt.i_height = fmt.i_visible_height = p_src->h;
-    picture_t *p_picture = picture_NewFromFormat( &fmt );
-    if( !p_picture )
-        return NULL;
+    ass_frame_unref( p_picture->p_sys );
+}
 
-    const plane_t *p = &p_picture->p[0];
-    for( int y = 0; y < p_src->h; y++ )
-        memcpy( p->p_pixels + (ptrdiff_t)y * p->i_pitch,
-                (const uint8_t *)p_src->bitmap + (ptrdiff_t)y * p_src->stride,
-                (size_t)p_src->w * 4 );
+/* The picture uses the pixels of the region, so it keeps the frame */
+static picture_t *CompositorPicture( const ASS_Frame *p_frame, const ASS_Region *p_region,
+                                     video_format_t fmt )
+{
+    fmt.i_width  = fmt.i_visible_width  = p_region->w;
+    fmt.i_height = fmt.i_visible_height = p_region->h;
+    const picture_resource_t res = {
+        .p_sys = (void *)p_frame,
+        .pf_destroy = CompositorDestroyPicture,
+        .p[0] = {
+            .p_pixels = (uint8_t *)p_region->bitmap,
+            .i_lines = p_region->h,
+            .i_pitch = p_region->stride,
+        },
+    };
+    picture_t *p_picture = picture_NewFromResource( &fmt, &res );
+    if( p_picture )
+        ass_frame_ref( p_frame );
     return p_picture;
 }
 
@@ -674,7 +684,7 @@ static void CompositorUpdate( decoder_sys_t *p_sys, subpicture_t *p_subpic,
             if( p_sys->p_pictures[i].id == r->id )
                 p_picture = picture_Hold( p_sys->p_pictures[i].p_picture );
         if( !p_picture )
-            p_picture = CompositorCopy( r, fmt_region );
+            p_picture = CompositorPicture( p_frame, r, fmt_region );
         if( !p_picture )
             break;
         p_pictures[i_pictures++] = (struct region_picture) { r->id, p_picture };
