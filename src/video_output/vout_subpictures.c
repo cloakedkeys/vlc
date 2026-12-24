@@ -394,6 +394,37 @@ static filter_t *SpuRenderCreateAndLoadScale(vlc_object_t *object,
     return scale;
 }
 
+/**
+ * Convert VLC_CODEC_RGBA_PREMULTIPLIED to VLC_CODEC_RGBA, for everything which
+ * doesn't support premultiplied colors. Releases the source.
+ */
+static picture_t *SpuUnpremultiply(picture_t *src)
+{
+    video_format_t fmt = src->format;
+    fmt.i_chroma = VLC_CODEC_RGBA;
+
+    picture_t *dst = picture_NewFromFormat(&fmt);
+    if (dst != NULL)
+    {
+        for (unsigned y = 0; y < fmt.i_height; y++)
+        {
+            const uint8_t *in = &src->p[0].p_pixels[y * src->p[0].i_pitch];
+            uint8_t *out = &dst->p[0].p_pixels[y * dst->p[0].i_pitch];
+
+            for (unsigned x = 0; x < fmt.i_width; x++, in += 4, out += 4)
+            {
+                const unsigned alpha = in[3];
+                for (int i = 0; i < 3; i++)
+                    out[i] = alpha ? __MIN((in[i] * 255 + alpha / 2) / alpha, 255) : 0;
+                out[3] = alpha;
+            }
+        }
+        picture_CopyProperties(dst, src);
+    }
+    picture_Release(src);
+    return dst;
+}
+
 static void region_FixFmt(subpicture_region_t *region)
 {
     // assume rendered text is in sRGB if nothing is set
@@ -1181,6 +1212,10 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             picture_t *picture = region->p_picture;
             picture_Hold(picture);
 
+            if (convert_chroma &&
+                picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED)
+                picture = SpuUnpremultiply(picture);
+
             /* Convert YUVP to YUVA/RGBA first for better scaling quality */
             if (using_palette) {
                 filter_t *scale_yuvp = sys->scale_yuvp;
@@ -1207,7 +1242,7 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             if (picture &&
                 (picture->format.i_visible_width  != dst_width ||
                  picture->format.i_visible_height != dst_height ||
-                 (convert_chroma && !using_palette)))
+                 (convert_chroma && picture->format.i_chroma != chroma_list[0])))
             {
                 filter_t *scale = sys->scale;
                 scale->fmt_in.video  = picture->format;
