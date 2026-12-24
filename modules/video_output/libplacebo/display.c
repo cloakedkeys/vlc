@@ -160,6 +160,7 @@ static int Open(vout_display_t *vd,
     // Hard-coded list of supported subtitle chromas (non-planar only!)
     static const vlc_fourcc_t subfmts[] = {
         VLC_CODEC_RGBA,
+        VLC_CODEC_RGBA_PREMULTIPLIED,
         VLC_CODEC_BGRA,
         VLC_CODEC_RGB555LE,
         VLC_CODEC_RGB565LE,
@@ -396,8 +397,10 @@ static void PictureRender(vout_display_t *vd, picture_t *pic,
                 .parts = &sys->overlay_parts[i],
                 .num_parts = 1,
             };
-            // Unlike for video, colors of subpictures aren't multiplied by alpha
-            sys->overlays[i].repr.alpha = PL_ALPHA_INDEPENDENT;
+            // Unlike for video, alpha of subpictures depends on the chroma
+            sys->overlays[i].repr.alpha =
+                r->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED
+                    ? PL_ALPHA_PREMULTIPLIED : PL_ALPHA_INDEPENDENT;
 
             sys->overlay_parts[i] = (struct pl_overlay_part) {
                 .src = {

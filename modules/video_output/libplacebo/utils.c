@@ -197,6 +197,7 @@ static const struct { vlc_fourcc_t fcc; struct fmt_desc desc; } formats[] = {
     { VLC_CODEC_RGB24,          {PACKED(3, 8, 0)} },
     { VLC_CODEC_BGR24,          {PACKED(3, 8, 0)} },
     { VLC_CODEC_RGBA,           {PACKED(4, 8, 0)} },
+    { VLC_CODEC_RGBA_PREMULTIPLIED, {PACKED(4, 8, 0)} },
     { VLC_CODEC_BGRX,           {PACKED(3, 8, 8)} },
     { VLC_CODEC_BGRA,           {PACKED(4, 8, 0)} },
 
