@@ -340,8 +340,7 @@ static int Create( vlc_object_t *p_this )
 #ifdef HAVE_ASS_COMPOSITOR
     if( var_InheritBool( p_dec, "ssa-compositor" ) )
     {
-        /* Alpha has to be converted, which isn't accurate with 8 bits */
-        p_sys->p_compositor = ass_compositor_new( p_renderer, ASS_PIXFMT_RGBA16 );
+        p_sys->p_compositor = ass_compositor_new( p_renderer, ASS_PIXFMT_RGBA8 );
         if( !p_sys->p_compositor )
         {
             DecSysRelease( p_sys );
@@ -620,8 +619,7 @@ static void CompositorClearPictures( decoder_sys_t *p_sys )
     p_sys->i_pictures = 0;
 }
 
-/* Video outputs expect colors which aren't multiplied by alpha */
-static picture_t *CompositorConvert( const ASS_Region *p_src, video_format_t fmt )
+static picture_t *CompositorCopy( const ASS_Region *p_src, video_format_t fmt )
 {
     fmt.i_width  = fmt.i_visible_width  = p_src->w;
     fmt.i_height = fmt.i_visible_height = p_src->h;
@@ -631,23 +629,9 @@ static picture_t *CompositorConvert( const ASS_Region *p_src, video_format_t fmt
 
     const plane_t *p = &p_picture->p[0];
     for( int y = 0; y < p_src->h; y++ )
-    {
-        const uint16_t *src = (const uint16_t *)((const uint8_t *)p_src->bitmap +
-                                                 (ptrdiff_t)y * p_src->stride);
-        uint8_t *dst = p->p_pixels + (ptrdiff_t)y * p->i_pitch;
-        for( int x = 0; x < p_src->w; x++, src += 4, dst += 4 )
-        {
-            const uint32_t a = src[3];
-            if( a == 0 )
-                memset( dst, 0, 4 );
-            else
-            {
-                for( int i = 0; i < 3; i++ )
-                    dst[i] = ( src[i] * UINT32_C(255) + a / 2 ) / a;
-                dst[3] = ( a * 255 + 32767 ) / 65535;
-            }
-        }
-    }
+        memcpy( p->p_pixels + (ptrdiff_t)y * p->i_pitch,
+                (const uint8_t *)p_src->bitmap + (ptrdiff_t)y * p_src->stride,
+                (size_t)p_src->w * 4 );
     return p_picture;
 }
 
@@ -679,7 +663,8 @@ static void CompositorUpdate( decoder_sys_t *p_sys, subpicture_t *p_subpic,
     for( const ASS_Region *r = p_frame->regions; r; r = r->next )
         i_count++;
     struct region_picture *p_pictures = i_count ? vlc_alloc( i_count, sizeof(*p_pictures) ) : NULL;
-    const video_format_t fmt_region = RegionFormat( p_fmt_dst );
+    video_format_t fmt_region = RegionFormat( p_fmt_dst );
+    fmt_region.i_chroma = VLC_CODEC_RGBA_PREMULTIPLIED;
     size_t i_pictures = 0;
 
     for( const ASS_Region *r = p_frame->regions; r && p_pictures; r = r->next )
@@ -689,7 +674,7 @@ static void CompositorUpdate( decoder_sys_t *p_sys, subpicture_t *p_subpic,
             if( p_sys->p_pictures[i].id == r->id )
                 p_picture = picture_Hold( p_sys->p_pictures[i].p_picture );
         if( !p_picture )
-            p_picture = CompositorConvert( r, fmt_region );
+            p_picture = CompositorCopy( r, fmt_region );
         if( !p_picture )
             break;
         p_pictures[i_pictures++] = (struct region_picture) { r->id, p_picture };
