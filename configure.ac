@@ -3873,6 +3873,14 @@ AS_IF( [test "${enable_libass}" != "no"], [
             VLC_ADD_CPPFLAGS([libass],[-DHAVE_FONTCONFIG])
             VLC_ADD_LIBS([libass],[${FONTCONFIG_LIBS}])
         fi
+
+        dnl Not available in released versions
+        VLC_SAVE_FLAGS
+        CPPFLAGS="${CPPFLAGS} ${LIBASS_CFLAGS}"
+        AC_CHECK_DECL([ass_compositor_new], [
+            VLC_ADD_CPPFLAGS([libass],[-DHAVE_ASS_COMPOSITOR])
+        ], [], [[#include <ass/ass.h>]])
+        VLC_RESTORE_FLAGS
       ],[
         AC_MSG_WARN([${LIBASS_PKG_ERRORS}.])
       ])
