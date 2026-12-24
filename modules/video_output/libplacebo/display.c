@@ -396,6 +396,8 @@ static void PictureRender(vout_display_t *vd, picture_t *pic,
                 .parts = &sys->overlay_parts[i],
                 .num_parts = 1,
             };
+            // Unlike for video, colors of subpictures aren't multiplied by alpha
+            sys->overlays[i].repr.alpha = PL_ALPHA_INDEPENDENT;
 
             sys->overlay_parts[i] = (struct pl_overlay_part) {
                 .src = {
