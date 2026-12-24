@@ -1802,6 +1802,19 @@ static void DestroyPictureQuad(picture_t *p_picture)
     delete quad;
 }
 
+static bool IsUploaded(const d3d11_quad_t *quad, const picture_t *pic)
+{
+    const picture_t *old = quad->uploaded;
+    /* The core clones pictures for every frame, but clones share the pixels.
+     * These can't be reused for another picture, as the quad holds the old one.
+     * BGRA is excluded because Blu-ray menus are redrawn in the same picture. */
+    return old != nullptr && old->p[0].p_pixels == pic->p[0].p_pixels &&
+           old->format.i_chroma == pic->format.i_chroma &&
+           old->format.i_width  == pic->format.i_width &&
+           old->format.i_height == pic->format.i_height &&
+           pic->format.i_chroma != VLC_CODEC_BGRA;
+}
+
 static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_count,
                                    picture_t ***region, const vlc_render_subpicture *subpicture)
 {
@@ -1825,6 +1838,21 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
     *subpicture_region_count = count;
 
     int i = 0;
+    /* find unchanged pictures first, so that their textures aren't used for others */
+    vlc_vector_foreach(r, &subpicture->regions) {
+        for (int j = 0; j < sys->d3dregion_count && r->place.width && r->place.height; j++) {
+            picture_t *cache = sys->d3dregions[j];
+            if (cache != nullptr &&
+                IsUploaded(static_cast<d3d11_quad_t *>(cache->p_sys), r->p_picture)) {
+                (*region)[i] = cache;
+                sys->d3dregions[j] = nullptr;
+                break;
+            }
+        }
+        i++;
+    }
+
+    i = 0;
     vlc_vector_foreach(r, &subpicture->regions) {
         if (!r->place.width || !r->place.height)
         {
@@ -1836,7 +1864,7 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
             r->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED ?
                 sys->premultipliedQuad : sys->regionQuad;
 
-        for (int j = 0; j < sys->d3dregion_count; j++) {
+        for (int j = 0; j < sys->d3dregion_count && (*region)[i] == nullptr; j++) {
             picture_t *cache = sys->d3dregions[j];
             d3d11_quad_t *cache_quad = cache ? static_cast<d3d11_quad_t *>(cache->p_sys) : nullptr;
             if (cache_quad != nullptr && cache_quad->picSys.texture[KNOWN_DXGI_INDEX]) {
@@ -1941,20 +1969,27 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
             }
         }
 
-        hr = sys->d3d_dev->d3dcontext->Map(quad->picSys.resource[KNOWN_DXGI_INDEX], 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
-        if( SUCCEEDED(hr) ) {
-            picture_UpdatePlanes(quad_picture, static_cast<uint8_t*>(mappedResource.pData), mappedResource.RowPitch);
+        if (!IsUploaded(quad, r->p_picture))
+        {
+            hr = sys->d3d_dev->d3dcontext->Map(quad->picSys.resource[KNOWN_DXGI_INDEX], 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
+            if( SUCCEEDED(hr) ) {
+                picture_UpdatePlanes(quad_picture, static_cast<uint8_t*>(mappedResource.pData), mappedResource.RowPitch);
 
-            picture_CopyPixels(quad_picture, r->p_picture);
+                picture_CopyPixels(quad_picture, r->p_picture);
 
-            sys->d3d_dev->d3dcontext->Unmap(quad->picSys.resource[KNOWN_DXGI_INDEX], 0);
-        } else {
-            msg_Err(vd, "Failed to map the SPU texture (hr=0x%lX)", hr );
-            picture_Release(quad_picture);
-            if ((*region)[i] == quad_picture)
-                (*region)[i] = NULL;
-            i++;
-            continue;
+                sys->d3d_dev->d3dcontext->Unmap(quad->picSys.resource[KNOWN_DXGI_INDEX], 0);
+
+                if (quad->uploaded != nullptr)
+                    picture_Release(quad->uploaded);
+                quad->uploaded = picture_Hold(r->p_picture);
+            } else {
+                msg_Err(vd, "Failed to map the SPU texture (hr=0x%lX)", hr );
+                picture_Release(quad_picture);
+                if ((*region)[i] == quad_picture)
+                    (*region)[i] = NULL;
+                i++;
+                continue;
+            }
         }
 
         vout_display_place_t render_place = r->place;
