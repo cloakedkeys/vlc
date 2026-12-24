@@ -37,6 +37,7 @@
 #include <vlc/libvlc_media_player.h>
 
 #include <cassert>
+#include <initializer_list>
 #include <math.h>
 #include <new>
 
@@ -159,8 +160,9 @@ typedef struct vout_display_sys_t
     d3d11_vertex_shader_t    flatVShader = {};
 
     // SPU
-    vlc_fourcc_t             pSubpictureChromas[2] = {};
+    vlc_fourcc_t             pSubpictureChromas[3] = {};
     d3d11_quad_t             regionQuad = {};
+    d3d11_quad_t             premultipliedQuad = {};
     int                      d3dregion_count = 0;
     picture_t                **d3dregions = nullptr;
 
@@ -683,7 +685,8 @@ static int OpenGeneric(vout_display_t *vd,
         sys->regionQuad.generic.textureFormat != NULL)
     {
         sys->pSubpictureChromas[0] = sys->regionQuad.generic.textureFormat->fourcc;
-        sys->pSubpictureChromas[1] = 0;
+        if (sys->premultipliedQuad.generic.textureFormat != NULL)
+            sys->pSubpictureChromas[1] = sys->premultipliedQuad.generic.textureFormat->fourcc;
         vd->info.subpicture_chromas = sys->pSubpictureChromas;
     }
     else
@@ -1550,6 +1553,7 @@ static int SetupOutputFormat(vout_display_t *vd, video_format_t *fmt, vlc_video_
     sys->regionQuad.generic.textureFormat = GetBlendableFormat(vd, VLC_CODEC_RGBA);
     if (!sys->regionQuad.generic.textureFormat)
         sys->regionQuad.generic.textureFormat = GetBlendableFormat(vd, VLC_CODEC_BGRA);
+    sys->premultipliedQuad.generic.textureFormat = GetBlendableFormat(vd, VLC_CODEC_RGBA_PREMULTIPLIED);
 
     return VLC_SUCCESS;
 }
@@ -1684,19 +1688,22 @@ static int Direct3D11CreateGenericResources(vout_display_t *vd)
     if (SUCCEEDED(hr))
         sys->d3d_dev->d3dcontext->OMSetDepthStencilState(pDepthStencilState.Get(), 0);
 
-    if (sys->regionQuad.generic.textureFormat != NULL)
+    for (d3d11_quad_t *quad : { &sys->regionQuad, &sys->premultipliedQuad })
     {
+        if (quad->generic.textureFormat == NULL)
+            continue;
+
         d3d_shader_blob pPSBlob[DXGI_MAX_RENDER_TARGET] = { };
         hr = D3D11_CompilePixelShaderBlob(vd, sys->d3d_dev,
                                       &sys->display, TRANSFER_FUNC_SRGB, true,
-                                      &sys->regionQuad, pPSBlob);
+                                      quad, pPSBlob);
         if (FAILED(hr))
         {
             msg_Err(vd, "Failed to create the SPU pixel shader. (hr=0x%lX)", hr);
             return VLC_EGENERIC;
         }
         hr = D3D11_SetQuadPixelShader(VLC_OBJECT(vd), sys->d3d_dev, true,
-                                      &sys->regionQuad, pPSBlob);
+                                      quad, pPSBlob);
         if (FAILED(hr))
         {
             msg_Err(vd, "Failed to create the SPU pixel shader. (hr=0x%lX)", hr);
@@ -1767,6 +1774,7 @@ static void Direct3D11DestroyResources(vout_display_t *vd)
     Direct3D11DeleteRegions(sys->d3dregion_count, sys->d3dregions);
     sys->d3dregion_count = 0;
     sys->regionQuad.Reset();
+    sys->premultipliedQuad.Reset();
 
     ReleaseD3D11PictureSys(&sys->stagingSys);
 
@@ -1824,12 +1832,16 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
             continue; // won't render anything, keep the cache for later
         }
 
+        const d3d11_quad_t &base_quad =
+            r->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED ?
+                sys->premultipliedQuad : sys->regionQuad;
+
         for (int j = 0; j < sys->d3dregion_count; j++) {
             picture_t *cache = sys->d3dregions[j];
             d3d11_quad_t *cache_quad = cache ? static_cast<d3d11_quad_t *>(cache->p_sys) : nullptr;
             if (cache_quad != nullptr && cache_quad->picSys.texture[KNOWN_DXGI_INDEX]) {
                 cache_quad->picSys.texture[KNOWN_DXGI_INDEX]->GetDesc(&texDesc );
-                if (texDesc.Format == sys->regionQuad.generic.textureFormat->formatTexture &&
+                if (cache_quad->generic.textureFormat == base_quad.generic.textureFormat &&
                     texDesc.Width  == r->p_picture->format.i_width &&
                     texDesc.Height == r->p_picture->format.i_height) {
                     (*region)[i] = cache;
@@ -1856,7 +1868,7 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
                 continue;
             }
             quad = d3dquad;
-            if (AllocateTextures(vd, sys->d3d_dev, sys->regionQuad.generic.textureFormat, &r->p_picture->format,
+            if (AllocateTextures(vd, sys->d3d_dev, base_quad.generic.textureFormat, &r->p_picture->format,
                                  false, d3dquad->picSys.texture, NULL)) {
                 msg_Err(vd, "Failed to allocate %dx%d texture for OSD",
                         r->p_picture->format.i_width, r->p_picture->format.i_height);
@@ -1868,7 +1880,7 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
                 continue;
             }
 
-            if (D3D11_AllocateResourceView(vlc_object_logger(vd), sys->d3d_dev->d3ddevice, sys->regionQuad.generic.textureFormat,
+            if (D3D11_AllocateResourceView(vlc_object_logger(vd), sys->d3d_dev->d3ddevice, base_quad.generic.textureFormat,
                                            d3dquad->picSys.texture, 0,
                                            d3dquad->picSys.renderSrc)) {
                 msg_Err(vd, "Failed to create %dx%d shader view for OSD",
@@ -1881,7 +1893,7 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
             d3dquad->generic.i_width  = r->p_picture->format.i_width;
             d3dquad->generic.i_height = r->p_picture->format.i_height;
 
-            d3dquad->generic.textureFormat = sys->regionQuad.generic.textureFormat;
+            d3dquad->generic.textureFormat = base_quad.generic.textureFormat;
             err = D3D11_AllocateQuad(vd, sys->d3d_dev, PROJECTION_MODE_RECTANGULAR, d3dquad);
             if (err != VLC_SUCCESS)
             {
@@ -1919,12 +1931,12 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
                 continue;
             }
             quad_picture = (*region)[i];
-            for (size_t j=0; j<ARRAY_SIZE(sys->regionQuad.d3dpixelShader); j++)
+            for (size_t j=0; j<ARRAY_SIZE(base_quad.d3dpixelShader); j++)
             {
                 /* TODO use something more accurate if we have different formats */
-                if (sys->regionQuad.d3dpixelShader[j])
+                if (base_quad.d3dpixelShader[j])
                 {
-                    d3dquad->d3dpixelShader[j] = sys->regionQuad.d3dpixelShader[j];
+                    d3dquad->d3dpixelShader[j] = base_quad.d3dpixelShader[j];
                 }
             }
         }
