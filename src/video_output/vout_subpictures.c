@@ -1181,6 +1181,15 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
         }
     }
 
+    vlc_fourcc_t dst_chroma = chroma_list[0];
+    if (region->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED) {
+        /* Prefer this, as nothing except for alpha has to be converted */
+        for (int i = 0; chroma_list[i]; i++) {
+            if (chroma_list[i] == VLC_CODEC_RGBA)
+                dst_chroma = VLC_CODEC_RGBA;
+        }
+    }
+
     /* Scale from rendered size to destination size */
     if ((apply_scale && (scale_size.w != SCALE_UNIT || scale_size.h != SCALE_UNIT)) || convert_chroma)
     {
@@ -1198,7 +1207,7 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             if (changed_palette)
                 is_changed = true;
 
-            if (convert_chroma && cachefmt->i_chroma != chroma_list[0])
+            if (convert_chroma && cachefmt->i_chroma != dst_chroma)
                 is_changed = true;
 
             if (is_changed) {
@@ -1223,7 +1232,7 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
                 scale_yuvp->fmt_in.video = region->p_picture->format;
 
                 scale_yuvp->fmt_out.video = region->p_picture->format;
-                scale_yuvp->fmt_out.video.i_chroma = chroma_list[0];
+                scale_yuvp->fmt_out.video.i_chroma = dst_chroma;
                 scale_yuvp->fmt_out.video.p_palette = NULL;
 
                 picture = scale_yuvp->ops->filter_video(scale_yuvp, picture);
@@ -1242,19 +1251,19 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             if (picture &&
                 (picture->format.i_visible_width  != dst_width ||
                  picture->format.i_visible_height != dst_height ||
-                 (convert_chroma && picture->format.i_chroma != chroma_list[0])))
+                 (convert_chroma && picture->format.i_chroma != dst_chroma)))
             {
                 filter_t *scale = sys->scale;
                 scale->fmt_in.video  = picture->format;
                 scale->fmt_out.video = picture->format;
                 if (using_palette)
                 {
-                    scale->fmt_in.video.i_chroma = chroma_list[0];
+                    scale->fmt_in.video.i_chroma = dst_chroma;
                 }
                 if (convert_chroma)
                 {
                     scale->fmt_out.i_codec        =
-                    scale->fmt_out.video.i_chroma = chroma_list[0];
+                    scale->fmt_out.video.i_chroma = dst_chroma;
                 }
 
                 scale->fmt_out.video.i_width  = dst_width;
