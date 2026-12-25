@@ -167,6 +167,16 @@ inline float3 toneMapping(float3 rgb) {\n\
     return rgb;\n\
 }\n\
 \n\
+inline float4 sampleRGBA(SamplerState samplerState, float2 coords) {\n\
+    float4 color = shaderTexture[0].Sample(samplerState, coords);\n\
+#if PREMULTIPLIED\n\
+    /* the color conversions need the original colors */\n\
+    if (color.a > 0)\n\
+        color.rgb /= color.a;\n\
+#endif\n\
+    return color;\n\
+}\n\
+\n\
 inline float4 sampleTexture(SamplerState samplerState, float2 coords) {\n\
     float4 sample;\n\
     /* sampling routine in sample */\n\
@@ -199,7 +209,7 @@ inline float4 sampleTexture(SamplerState samplerState, float2 coords) {\n\
     sample.z  = shaderTexture[0].Sample(samplerState, coords).x;\n\
     sample.a  = 1;\n\
 #elif (SAMPLE_TEXTURES==SAMPLE_RGBA_TO_RGBA)\n\
-    sample = shaderTexture[0].Sample(samplerState, coords);\n\
+    sample = sampleRGBA(samplerState, coords);\n\
 #elif (SAMPLE_TEXTURES==SAMPLE_BGRX_TO_RGBA)\n\
     sample = shaderTexture[0].Sample(samplerState, coords);\n\
     sample.a  = 1;\n\
@@ -235,10 +245,9 @@ inline float4 sampleTexture(SamplerState samplerState, float2 coords) {\n\
     sample.z = 0.0;\n\
     sample.a = 1;\n\
 #elif (SAMPLE_TEXTURES==SAMPLE_RGBA_TO_NV_R)\n\
-    sample = shaderTexture[0].Sample(samplerState, coords);\n\
+    sample = sampleRGBA(samplerState, coords);\n\
 #elif (SAMPLE_TEXTURES==SAMPLE_RGBA_TO_NV_GB)\n\
-    sample.x = shaderTexture[0].Sample(samplerState, coords).y;\n\
-    sample.y = shaderTexture[0].Sample(samplerState, coords).z;\n\
+    sample.xy = sampleRGBA(samplerState, coords).yz;\n\
     sample.z = 0;\n\
     sample.a = 1;\n\
 #elif (SAMPLE_TEXTURES==SAMPLE_PLANAR_YUVA_TO_NV_Y)\n\
@@ -393,6 +402,7 @@ static HRESULT CompilePixelShaderBlob(vlc_object_t *o,
                                    const char *psz_src_to_linear,
                                    const char *psz_linear_to_display,
                                    const char *psz_tone_mapping,
+                                   bool premultiplied,
                                    d3d_shader_blob *pPSBlob)
 {
     if (var_InheritInteger(o, "verbose") >= 4)
@@ -404,6 +414,7 @@ static HRESULT CompilePixelShaderBlob(vlc_object_t *o,
          { "SRC_TO_LINEAR",     psz_src_to_linear },
          { "LINEAR_TO_DST",     psz_linear_to_display },
          { "SAMPLE_TEXTURES",   psz_sampler },
+         { "PREMULTIPLIED",     premultiplied ? "1" : "0" },
          { NULL, NULL },
     };
 #ifndef NDEBUG
@@ -638,12 +649,14 @@ HRESULT (D3D_CompilePixelShader)(vlc_object_t *o,
             msg_Warn(o, "unsupported display full range YUV on studio range RGB");
     }
 
+    const bool premultiplied = dxgi_fmt->fourcc == VLC_CODEC_RGBA_PREMULTIPLIED;
+
     HRESULT hr;
     hr = CompilePixelShaderBlob(o, feature_level,
                                 psz_sampler[0], psz_shader_resource_views[0],
                                 psz_src_to_linear,
                                 psz_linear_to_display,
-                                psz_tone_mapping,
+                                psz_tone_mapping, premultiplied,
                                 &pPSBlob[0]);
     if (SUCCEEDED(hr) && psz_sampler[1])
     {
@@ -651,7 +664,7 @@ HRESULT (D3D_CompilePixelShader)(vlc_object_t *o,
                                     psz_sampler[1],  psz_shader_resource_views[1],
                                     psz_src_to_linear,
                                     psz_linear_to_display,
-                                    psz_tone_mapping,
+                                    psz_tone_mapping, premultiplied,
                                     &pPSBlob[1]);
         if (FAILED(hr))
             D3D_ShaderBlobRelease(&pPSBlob[0]);

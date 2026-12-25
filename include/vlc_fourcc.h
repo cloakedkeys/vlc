@@ -416,6 +416,9 @@
 
 /* 32-bit RGBA, in memory address order: "RGBA" */
 #define VLC_CODEC_RGBA            VLC_FOURCC('R','G','B','A')
+/* 32-bit RGBA, in memory address order: "RGBA", colors are multiplied by alpha.
+ * Only for subpictures */
+#define VLC_CODEC_RGBA_PREMULTIPLIED VLC_FOURCC('P','R','G','A')
 /* 32-bit ARGB, in memory address order: "ARGB" */
 #define VLC_CODEC_ARGB            VLC_FOURCC('A','R','G','B')
 /* 32-bit ARGB, in memory address order: "BGRA" */

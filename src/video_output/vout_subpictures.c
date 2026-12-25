@@ -394,6 +394,37 @@ static filter_t *SpuRenderCreateAndLoadScale(vlc_object_t *object,
     return scale;
 }
 
+/**
+ * Convert VLC_CODEC_RGBA_PREMULTIPLIED to VLC_CODEC_RGBA, for everything which
+ * doesn't support premultiplied colors. Releases the source.
+ */
+static picture_t *SpuUnpremultiply(picture_t *src)
+{
+    video_format_t fmt = src->format;
+    fmt.i_chroma = VLC_CODEC_RGBA;
+
+    picture_t *dst = picture_NewFromFormat(&fmt);
+    if (dst != NULL)
+    {
+        for (unsigned y = 0; y < fmt.i_height; y++)
+        {
+            const uint8_t *in = &src->p[0].p_pixels[y * src->p[0].i_pitch];
+            uint8_t *out = &dst->p[0].p_pixels[y * dst->p[0].i_pitch];
+
+            for (unsigned x = 0; x < fmt.i_width; x++, in += 4, out += 4)
+            {
+                const unsigned alpha = in[3];
+                for (int i = 0; i < 3; i++)
+                    out[i] = alpha ? __MIN((in[i] * 255 + alpha / 2) / alpha, 255) : 0;
+                out[3] = alpha;
+            }
+        }
+        picture_CopyProperties(dst, src);
+    }
+    picture_Release(src);
+    return dst;
+}
+
 static void region_FixFmt(subpicture_region_t *region)
 {
     // assume rendered text is in sRGB if nothing is set
@@ -1150,6 +1181,18 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
         }
     }
 
+    vlc_fourcc_t dst_chroma = chroma_list[0];
+    if (region->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED) {
+        /* No filter can scale it */
+        if (apply_scale)
+            convert_chroma = true;
+        /* Prefer this, as nothing except for alpha has to be converted */
+        for (int i = 0; chroma_list[i]; i++) {
+            if (chroma_list[i] == VLC_CODEC_RGBA)
+                dst_chroma = VLC_CODEC_RGBA;
+        }
+    }
+
     /* Scale from rendered size to destination size */
     if ((apply_scale && (scale_size.w != SCALE_UNIT || scale_size.h != SCALE_UNIT)) || convert_chroma)
     {
@@ -1167,7 +1210,7 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             if (changed_palette)
                 is_changed = true;
 
-            if (convert_chroma && cachefmt->i_chroma != chroma_list[0])
+            if (convert_chroma && cachefmt->i_chroma != dst_chroma)
                 is_changed = true;
 
             if (is_changed) {
@@ -1181,6 +1224,10 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             picture_t *picture = region->p_picture;
             picture_Hold(picture);
 
+            if (convert_chroma &&
+                picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED)
+                picture = SpuUnpremultiply(picture);
+
             /* Convert YUVP to YUVA/RGBA first for better scaling quality */
             if (using_palette) {
                 filter_t *scale_yuvp = sys->scale_yuvp;
@@ -1188,7 +1235,7 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
                 scale_yuvp->fmt_in.video = region->p_picture->format;
 
                 scale_yuvp->fmt_out.video = region->p_picture->format;
-                scale_yuvp->fmt_out.video.i_chroma = chroma_list[0];
+                scale_yuvp->fmt_out.video.i_chroma = dst_chroma;
                 scale_yuvp->fmt_out.video.p_palette = NULL;
 
                 picture = scale_yuvp->ops->filter_video(scale_yuvp, picture);
@@ -1207,19 +1254,19 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             if (picture &&
                 (picture->format.i_visible_width  != dst_width ||
                  picture->format.i_visible_height != dst_height ||
-                 (convert_chroma && !using_palette)))
+                 (convert_chroma && picture->format.i_chroma != dst_chroma)))
             {
                 filter_t *scale = sys->scale;
                 scale->fmt_in.video  = picture->format;
                 scale->fmt_out.video = picture->format;
                 if (using_palette)
                 {
-                    scale->fmt_in.video.i_chroma = chroma_list[0];
+                    scale->fmt_in.video.i_chroma = dst_chroma;
                 }
                 if (convert_chroma)
                 {
                     scale->fmt_out.i_codec        =
-                    scale->fmt_out.video.i_chroma = chroma_list[0];
+                    scale->fmt_out.video.i_chroma = dst_chroma;
                 }
 
                 scale->fmt_out.video.i_width  = dst_width;
@@ -1826,7 +1873,7 @@ static void * spu_PrerenderThread(void *priv)
              }
         }
         vlc_vector_remove(&sys->prerender.vector, i_idx);
-        memcpy(chroma_list, sys->prerender.chroma_list, SPU_CHROMALIST_COUNT);
+        memcpy(chroma_list, sys->prerender.chroma_list, sizeof(chroma_list));
         fmtdst = sys->prerender.fmtdst;
         fmtsrc = sys->prerender.fmtsrc;
 

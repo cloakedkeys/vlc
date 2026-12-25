@@ -267,9 +267,17 @@ if libass_dep.found()
         libass_deps += freetype_dep
     endif
 endif
+
+# Not available in released versions
+libass_c_args = []
+if libass_dep.found() and cc.has_header_symbol('ass/ass.h', 'ass_track_color_to_sdr',
+                                               dependencies: libass_dep)
+    libass_c_args += '-DHAVE_ASS_COMPOSITOR'
+endif
 vlc_modules += {
     'name' : 'libass',
     'sources' : files('libass.c'),
+    'c_args' : libass_c_args,
     'dependencies' : libass_deps,
     'plugin_dir' : 'codec',
     'enabled' : libass_dep.found(),

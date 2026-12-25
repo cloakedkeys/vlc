@@ -160,6 +160,7 @@ static int Open(vout_display_t *vd,
     // Hard-coded list of supported subtitle chromas (non-planar only!)
     static const vlc_fourcc_t subfmts[] = {
         VLC_CODEC_RGBA,
+        VLC_CODEC_RGBA_PREMULTIPLIED,
         VLC_CODEC_BGRA,
         VLC_CODEC_RGB555LE,
         VLC_CODEC_RGB565LE,
@@ -211,6 +212,37 @@ static void Close(vout_display_t *vd)
     free(sys->hook_path);
 
     vlc_placebo_Release(sys->pl);
+}
+
+// libplacebo has no opacity for overlays, so it's applied to a copy of the picture
+static picture_t *ApplyOpacity(const picture_t *src, unsigned opacity)
+{
+    int first; // component to change, up to alpha
+    switch (src->format.i_chroma) {
+    case VLC_CODEC_RGBA:
+    case VLC_CODEC_BGRA:
+        first = 3;
+        break;
+    case VLC_CODEC_RGBA_PREMULTIPLIED:
+        first = 0;
+        break;
+    default: // no alpha
+        return NULL;
+    }
+
+    picture_t *dst = picture_NewFromFormat(&src->format);
+    if (!dst)
+        return NULL;
+
+    for (unsigned y = 0; y < src->format.i_height; y++) {
+        const uint8_t *in = &src->p[0].p_pixels[y * src->p[0].i_pitch];
+        uint8_t *out = &dst->p[0].p_pixels[y * dst->p[0].i_pitch];
+        for (unsigned x = 0; x < src->format.i_width; x++, in += 4, out += 4) {
+            for (int c = 0; c < 4; c++)
+                out[c] = c < first ? in[c] : (in[c] * opacity + 127) / 255;
+        }
+    }
+    return dst;
 }
 
 static void PictureRender(vout_display_t *vd, picture_t *pic,
@@ -377,11 +409,16 @@ static void PictureRender(vout_display_t *vd, picture_t *pic,
         int i = 0;
         vlc_vector_foreach(r, &subpicture->regions) {
             assert(r->p_picture->i_planes == 1);
+            picture_t *faded = r->i_alpha == 255 ? NULL
+                             : ApplyOpacity(r->p_picture, r->i_alpha);
             struct pl_plane_data subdata[4];
-            if (!vlc_placebo_PlaneData(r->p_picture, subdata))
+            if (!vlc_placebo_PlaneData(faded ? faded : r->p_picture, subdata))
                 assert(!"Failed processing the subpicture_t into pl_plane_data!?");
 
-            if (!pl_upload_plane(gpu, NULL, &sys->overlay_tex[i], subdata)) {
+            bool uploaded = pl_upload_plane(gpu, NULL, &sys->overlay_tex[i], subdata);
+            if (faded)
+                picture_Release(faded);
+            if (!uploaded) {
                 msg_Err(vd, "Failed uploading subpicture region!");
                 num_regions = i; // stop here
                 break;
@@ -396,6 +433,14 @@ static void PictureRender(vout_display_t *vd, picture_t *pic,
                 .parts = &sys->overlay_parts[i],
                 .num_parts = 1,
             };
+            // This is the luminance of white on HDR displays. For SDR, it would only
+            // cause tone mapping.
+            if (!pl_color_space_is_hdr(&target.color))
+                sys->overlays[i].color.hdr = (struct pl_hdr_metadata) {0};
+            // Unlike for video, alpha of subpictures depends on the chroma
+            sys->overlays[i].repr.alpha =
+                r->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED
+                    ? PL_ALPHA_PREMULTIPLIED : PL_ALPHA_INDEPENDENT;
 
             sys->overlay_parts[i] = (struct pl_overlay_part) {
                 .src = {

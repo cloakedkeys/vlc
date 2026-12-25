@@ -374,6 +374,7 @@ static const vlc_chroma_description_t p_list_chroma_description[] = {
     { VLC_CODEC_BGRX,                  PACKED_FMT(RGB, 4, 24, 8) },
     { VLC_CODEC_XBGR,                  PACKED_FMT(RGB, 4, 24, 8) },
     { VLC_CODEC_RGBA,                  PACKED_FMT(RGB, 4, 32, 8) },
+    { VLC_CODEC_RGBA_PREMULTIPLIED,    PACKED_FMT(RGB, 4, 32, 8) },
     { VLC_CODEC_ARGB,                  PACKED_FMT(RGB, 4, 32, 8) },
     { VLC_CODEC_BGRA,                  PACKED_FMT(RGB, 4, 32, 8) },
     { VLC_CODEC_ABGR,                  PACKED_FMT(RGB, 4, 32, 8) },

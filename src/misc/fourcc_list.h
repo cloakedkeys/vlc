@@ -814,6 +814,7 @@ static const staticentry_t p_list_video[] = {
         A("B233"),
     B(VLC_CODEC_RGBA, "32 bits RGBA"),
         A("RGBA"),
+    B(VLC_CODEC_RGBA_PREMULTIPLIED, "32 bits RGBA, premultiplied"),
     B(VLC_CODEC_ARGB, "32 bits ARGB"),
         A("ARGB"),
         A("AV32"),
