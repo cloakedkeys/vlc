@@ -252,7 +252,7 @@ vlc_modules += {
 libass_dep = dependency('libass',
                         version: '>= 0.9.8',
                         required: get_option('libass'))
-libass_deps = [libass_dep]
+libass_deps = [libass_dep, m_lib]
 
 if host_system == 'darwin'
     libass_deps += [

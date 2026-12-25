@@ -63,7 +63,7 @@ static void Destroy( vlc_object_t * );
 #define TEXT_SSA_COMPOSITOR N_("Let libass blend subtitles")
 #define LONGTEXT_SSA_COMPOSITOR N_("Subtitles are blended by libass, and only " \
     "parts which have changed are converted again. By default, this is only used " \
-    "for HDR subtitles. Experimental.")
+    "for HDR subtitles, and those with \"Color Match: Generic\". Experimental.")
 
 static const int pi_compositor_values[] = { -1, 0, 1 };
 static const char *const ppsz_compositor_texts[] = { N_("Automatic"), N_("Disable"), N_("Enable") };
@@ -148,6 +148,7 @@ static void CompositorUpdate( decoder_sys_t *, subpicture_t *, const video_forma
                               bool b_fmt_changed, vlc_tick_t i_date );
 static void CompositorClearPictures( decoder_sys_t * );
 static void ConvertColor( float rgb[3], ASS_ColorSource, ASS_RegionRole, void *p_track );
+static void ConvertGenericColor( float rgb[3], ASS_ColorSource, ASS_RegionRole, void *p_track );
 #endif
 static void OldEngineClunkyRollInfoPatch( decoder_t *p_dec, ASS_Track * );
 
@@ -350,8 +351,11 @@ static int Create( vlc_object_t *p_this )
      * ass_render_frame(). */
     ass_set_hdr_to_sdr( p_renderer, true );
 
+    /* Colors of other SDR scripts are supposed to match the video, whatever they declare */
+    const bool b_generic = p_track->ColorMatch == ASS_COLOR_MATCH_GENERIC;
+
     const int64_t i_compositor = var_InheritInteger( p_dec, "ssa-compositor" );
-    if( i_compositor > 0 || ( i_compositor < 0 && b_hdr ) )
+    if( i_compositor > 0 || ( i_compositor < 0 && ( b_hdr || b_generic ) ) )
     {
         p_sys->p_compositor = ass_compositor_new( p_renderer, ASS_PIXFMT_RGBA8 );
         if( !p_sys->p_compositor )
@@ -361,6 +365,8 @@ static int Create( vlc_object_t *p_this )
         }
         if( b_hdr )
             ass_compositor_set_color_func( p_sys->p_compositor, ConvertColor, p_track );
+        else if( b_generic )
+            ass_compositor_set_color_func( p_sys->p_compositor, ConvertGenericColor, p_track );
         ass_track_set_feature( p_track, ASS_FEATURE_COLOR_GLYPHS,
                                var_InheritBool( p_dec, "ssa-color-glyphs" ) );
     }
@@ -645,6 +651,67 @@ static void ConvertColor( float rgb[3], ASS_ColorSource source, ASS_RegionRole r
     /* Everything else already is sRGB */
     if( source == ASS_COLOR_SCRIPT && role == ASS_ROLE_TYPESETTING )
         ass_track_color_to_sdr( p_track, rgb );
+}
+
+/* Convert from the declared SDR color space to sRGB. All SDR curves are treated as the same. */
+static void ConvertGenericColor( float rgb[3], ASS_ColorSource source, ASS_RegionRole role,
+                                 void *p_data )
+{
+    /* Linear RGB to BT.709. All of them have the same white point. */
+    static const float bt2020[3][3] = {
+        {  1.660491f, -0.587641f, -0.072850f },
+        { -0.124550f,  1.132900f, -0.008349f },
+        { -0.018151f, -0.100579f,  1.118730f },
+    };
+    static const float display_p3[3][3] = {
+        {  1.224940f, -0.224940f,  0.000000f },
+        { -0.042057f,  1.042057f,  0.000000f },
+        { -0.019638f, -0.078636f,  1.098274f },
+    };
+    static const float bt601_525[3][3] = {
+        {  0.939542f,  0.050181f,  0.010277f },
+        {  0.017772f,  0.965793f,  0.016435f },
+        { -0.001622f, -0.004370f,  1.005991f },
+    };
+    static const float bt601_625[3][3] = {
+        {  1.044043f, -0.044043f,  0.000000f },
+        {  0.000000f,  1.000000f,  0.000000f },
+        {  0.000000f,  0.011793f,  0.988207f },
+    };
+    const ASS_Track *p_track = p_data;
+    const float (*matrix)[3] = NULL;
+    float linear[3];
+
+    VLC_UNUSED( role );
+    if( source != ASS_COLOR_SCRIPT )
+        return;
+
+    switch( p_track->ColorPrimaries )
+    {
+        case ASS_PRIMARIES_BT2020:      matrix = bt2020; break;
+        case ASS_PRIMARIES_DISPLAY_P3:  matrix = display_p3; break;
+        case ASS_PRIMARIES_BT601_525:   matrix = bt601_525; break;
+        case ASS_PRIMARIES_BT601_625:   matrix = bt601_625; break;
+        default:                        break;
+    }
+    if( !matrix && p_track->TransferFunction != ASS_TRANSFER_LINEAR )
+        return;
+
+    for( int i = 0; i < 3; i++ )
+    {
+        if( p_track->TransferFunction == ASS_TRANSFER_LINEAR )
+            linear[i] = rgb[i];
+        else
+            linear[i] = rgb[i] > 0.04045f ? powf( ( rgb[i] + 0.055f ) / 1.055f, 2.4f )
+                                          : rgb[i] / 12.92f;
+    }
+    for( int i = 0; i < 3; i++ )
+    {
+        float val = matrix ? matrix[i][0] * linear[0] + matrix[i][1] * linear[1] +
+                             matrix[i][2] * linear[2] : linear[i];
+        val = VLC_CLIP( val, 0.f, 1.f );
+        rgb[i] = val > 0.0031308f ? 1.055f * powf( val, 1 / 2.4f ) - 0.055f : 12.92f * val;
+    }
 }
 
 static void CompositorClearPictures( decoder_sys_t *p_sys )
