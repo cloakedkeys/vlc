@@ -433,6 +433,10 @@ static void PictureRender(vout_display_t *vd, picture_t *pic,
                 .parts = &sys->overlay_parts[i],
                 .num_parts = 1,
             };
+            // This is the luminance of white on HDR displays. For SDR, it would only
+            // cause tone mapping.
+            if (!pl_color_space_is_hdr(&target.color))
+                sys->overlays[i].color.hdr = (struct pl_hdr_metadata) {0};
             // Unlike for video, alpha of subpictures depends on the chroma
             sys->overlays[i].repr.alpha =
                 r->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED
