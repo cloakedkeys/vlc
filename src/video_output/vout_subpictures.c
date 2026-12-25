@@ -1183,6 +1183,9 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
 
     vlc_fourcc_t dst_chroma = chroma_list[0];
     if (region->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED) {
+        /* No filter can scale it */
+        if (apply_scale)
+            convert_chroma = true;
         /* Prefer this, as nothing except for alpha has to be converted */
         for (int i = 0; chroma_list[i]; i++) {
             if (chroma_list[i] == VLC_CODEC_RGBA)

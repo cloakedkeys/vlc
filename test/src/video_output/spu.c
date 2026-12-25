@@ -359,6 +359,110 @@ failed:
     return 1;
 }
 
+static bool is_color(const struct subpicture_region_rendered *region, vlc_fourcc_t chroma,
+                     unsigned size, const uint8_t color[4])
+{
+    const video_format_t *fmt = &region->p_picture->format;
+    if (fmt->i_chroma != chroma || fmt->i_visible_width != size || fmt->i_visible_height != size)
+    {
+        fprintf(stderr, "got %4.4s " PRINTDIMFSTR "\n",
+                (const char *)&fmt->i_chroma, PRINTDIMARGS(*fmt));
+        return false;
+    }
+    /* Scaling can change the outermost pixels */
+    for (unsigned y = 4; y < size - 4; y++)
+    {
+        const uint8_t *line = &region->p_picture->p[0].p_pixels[y * region->p_picture->p[0].i_pitch];
+        for (unsigned x = 4; x < size - 4; x++)
+            for (int i = 0; i < 4; i++)
+                if (abs(line[4 * x + i] - color[i]) > 1)
+                {
+                    fprintf(stderr, "component %d is %d instead of %d at %u,%u\n",
+                            i, line[4 * x + i], color[i], x, y);
+                    return false;
+                }
+    }
+    return true;
+}
+
+static int test_spu_premultiplied(spu_t *spu)
+{
+    static const uint8_t premultiplied[4] = { 100, 50, 10, 128 };
+    static const uint8_t straight[4]      = { 199, 100, 20, 128 };
+    static const vlc_fourcc_t both[] = { VLC_CODEC_RGBA, VLC_CODEC_RGBA_PREMULTIPLIED, 0 };
+
+    static const struct
+    {
+        const vlc_fourcc_t *chroma_list; /* NULL for internal scaling */
+        unsigned scale;
+        vlc_fourcc_t chroma;
+        unsigned size;
+        const uint8_t *color;
+    } tests[] = {
+        { both,         1,  VLC_CODEC_RGBA_PREMULTIPLIED,   100,    premultiplied },
+        { both,         2,  VLC_CODEC_RGBA_PREMULTIPLIED,   100,    premultiplied },
+        { chroma_list,  1,  VLC_CODEC_RGBA,                 100,    straight },
+        { chroma_list,  2,  VLC_CODEC_RGBA,                 100,    straight },
+        { NULL,         1,  VLC_CODEC_RGBA,                 100,    straight },
+        { NULL,         2,  VLC_CODEC_RGBA,                 200,    straight },
+    };
+
+    video_format_t fmt, fmt_in, fmt_out;
+    video_format_Init(&fmt, 0);
+    video_format_Setup(&fmt, VLC_CODEC_RGBA_PREMULTIPLIED, 100, 100, 100, 100, 1, 1);
+    video_format_Init(&fmt_in, 0);
+    video_format_Setup(&fmt_in, VLC_CODEC_RGBA, 960, 540, 960, 540, 1, 1);
+
+    subpicture_t *subpic = decoder_NewSubpicture(&dec_subpicture, NULL);
+    if(!subpic)
+        return 1;
+    subpicture_region_t *region = subpicture_region_New(&fmt);
+    if(!region)
+    {
+        subpicture_Delete(subpic);
+        return 1;
+    }
+    vlc_spu_regions_push(&subpic->regions, region);
+    region->b_absolute = true;
+    region->i_x = region->i_y = 0;
+    region->i_align = SUBPICTURE_ALIGN_TOP|SUBPICTURE_ALIGN_LEFT;
+    for (unsigned y = 0; y < 100; y++)
+        for (unsigned x = 0; x < 100; x++)
+            memcpy(&region->p_picture->p[0].p_pixels[y * region->p_picture->p[0].i_pitch + 4 * x],
+                   premultiplied, 4);
+    subpic->i_start = VLC_TICK_0;
+    subpic->i_stop = VLC_TICK_0 + vlc_tick_from_sec(1);
+    subpic->b_subtitle = true;
+    spu_PutSubpicture(spu, subpic);
+
+    vlc_render_subpicture *output = NULL;
+    /* Go back and forth, as the converted picture is cached */
+    for (size_t i = 0; i < 2 * ARRAY_SIZE(tests); i++)
+    {
+        const size_t t = i < ARRAY_SIZE(tests) ? i : 2 * ARRAY_SIZE(tests) - 1 - i;
+        fprintf(stderr, "\n\ttesting premultiplied region, case %zu\n", t);
+        video_format_Copy(&fmt_out, &fmt_in);
+        video_format_Setup(&fmt_out, VLC_CODEC_RGBA, 960 * tests[t].scale, 540 * tests[t].scale,
+                           960 * tests[t].scale, 540 * tests[t].scale, 1, 1);
+        output = spu_Render(spu, tests[t].chroma_list, &fmt_out, &fmt_in, true, NULL,
+                            VLC_TICK_0, VLC_TICK_0, false);
+        EXPECT(output != NULL);
+        EXPECT(output->regions.size == 1);
+        const struct subpicture_region_rendered *rendered = output->regions.data[0];
+        EXPECT(is_color(rendered, tests[t].chroma, tests[t].size, tests[t].color));
+        EXPECT_EQ_INT(rendered->place.width, 100 * tests[t].scale);
+        EXPECT_EQ_INT(rendered->place.height, 100 * tests[t].scale);
+        vlc_render_subpicture_Delete(output);
+        output = NULL;
+    }
+    return 0;
+
+failed:
+    if(output)
+        vlc_render_subpicture_Delete(output);
+    return 1;
+}
+
 static int test_spu_scaling(spu_t *spu)
 {
     video_format_t fmt_in, fmt_out;
@@ -1050,6 +1154,11 @@ int main(int argc, char **argv)
     test_reset_SPU(spu);
 
     ret |= test_spu_crop(spu);
+
+    /* flush SPU before running other test */
+    test_reset_SPU(spu);
+
+    ret |= test_spu_premultiplied(spu);
 
     spu_Destroy(spu);
 
