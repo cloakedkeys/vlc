@@ -62,7 +62,11 @@ static void Destroy( vlc_object_t * );
 
 #define TEXT_SSA_COMPOSITOR N_("Let libass blend subtitles")
 #define LONGTEXT_SSA_COMPOSITOR N_("Subtitles are blended by libass, and only " \
-    "parts which have changed are converted again. Experimental.")
+    "parts which have changed are converted again. By default, this is only used " \
+    "for HDR subtitles. Experimental.")
+
+static const int pi_compositor_values[] = { -1, 0, 1 };
+static const char *const ppsz_compositor_texts[] = { N_("Automatic"), N_("Disable"), N_("Enable") };
 
 #define TEXT_SSA_COLOR_GLYPHS N_("Use colors of fonts")
 #define LONGTEXT_SSA_COLOR_GLYPHS N_("Show emoji with the colors of their font. " \
@@ -76,7 +80,8 @@ vlc_module_begin ()
     set_callbacks( Create, Destroy )
     add_string("ssa-fontsdir", NULL, TEXT_SSA_FONTSDIR, NULL)
 #ifdef HAVE_ASS_COMPOSITOR
-    add_bool("ssa-compositor", false, TEXT_SSA_COMPOSITOR, LONGTEXT_SSA_COMPOSITOR)
+    add_integer("ssa-compositor", -1, TEXT_SSA_COMPOSITOR, LONGTEXT_SSA_COMPOSITOR)
+        change_integer_list( pi_compositor_values, ppsz_compositor_texts )
     add_bool("ssa-color-glyphs", true, TEXT_SSA_COLOR_GLYPHS, LONGTEXT_SSA_COLOR_GLYPHS)
 #endif
 vlc_module_end ()
@@ -142,6 +147,7 @@ static void RegionDraw( subpicture_region_t *p_region, ASS_Image *p_img );
 static void CompositorUpdate( decoder_sys_t *, subpicture_t *, const video_format_t *p_fmt_dst,
                               bool b_fmt_changed, vlc_tick_t i_date );
 static void CompositorClearPictures( decoder_sys_t * );
+static void ConvertColor( float rgb[3], ASS_ColorSource, ASS_RegionRole, void *p_track );
 #endif
 static void OldEngineClunkyRollInfoPatch( decoder_t *p_dec, ASS_Track * );
 
@@ -338,7 +344,14 @@ static int Create( vlc_object_t *p_this )
     OldEngineClunkyRollInfoPatch( p_dec, p_track );
 
 #ifdef HAVE_ASS_COMPOSITOR
-    if( var_InheritBool( p_dec, "ssa-compositor" ) )
+    const bool b_hdr = p_track->TransferFunction == ASS_TRANSFER_PQ ||
+                       p_track->TransferFunction == ASS_TRANSFER_HLG;
+    /* No output can display signs like the video, so convert them to SDR. This is only for
+     * ass_render_frame(). */
+    ass_set_hdr_to_sdr( p_renderer, true );
+
+    const int64_t i_compositor = var_InheritInteger( p_dec, "ssa-compositor" );
+    if( i_compositor > 0 || ( i_compositor < 0 && b_hdr ) )
     {
         p_sys->p_compositor = ass_compositor_new( p_renderer, ASS_PIXFMT_RGBA8 );
         if( !p_sys->p_compositor )
@@ -346,6 +359,8 @@ static int Create( vlc_object_t *p_this )
             DecSysRelease( p_sys );
             return VLC_ENOMEM;
         }
+        if( b_hdr )
+            ass_compositor_set_color_func( p_sys->p_compositor, ConvertColor, p_track );
         ass_track_set_feature( p_track, ASS_FEATURE_COLOR_GLYPHS,
                                var_InheritBool( p_dec, "ssa-color-glyphs" ) );
     }
@@ -492,7 +507,7 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
     return VLCDEC_SUCCESS;
 }
 
-static video_format_t RegionFormat( const video_format_t *p_fmt_dst )
+static video_format_t RegionFormat( const video_format_t *p_fmt_dst, const ASS_Track *p_track )
 {
     video_format_t fmt_region = *p_fmt_dst;
     fmt_region.i_chroma   = VLC_CODEC_RGBA;
@@ -502,6 +517,19 @@ static video_format_t RegionFormat( const video_format_t *p_fmt_dst )
     fmt_region.primaries = COLOR_PRIMARIES_SRGB;
     fmt_region.space = COLOR_SPACE_SRGB;
     fmt_region.color_range = COLOR_RANGE_FULL;
+
+    /* The luminance of the video doesn't matter for subtitles. If it's set, this is the one
+     * of white on HDR displays, for outputs supporting this. */
+    memset( &fmt_region.mastering, 0, sizeof(fmt_region.mastering) );
+    memset( &fmt_region.lighting, 0, sizeof(fmt_region.lighting) );
+#ifdef HAVE_ASS_COMPOSITOR
+    if( p_track->ReferenceWhite > 0 &&
+        ( p_fmt_dst->transfer == TRANSFER_FUNC_SMPTE_ST2084 ||
+          p_fmt_dst->transfer == TRANSFER_FUNC_HLG ) )
+        fmt_region.mastering.max_luminance = 10000 * VLC_CLIP( p_track->ReferenceWhite, 1, 10000 );
+#else
+    VLC_UNUSED( p_track );
+#endif
     return fmt_region;
 }
 
@@ -580,7 +608,7 @@ static void SubpictureUpdate( subpicture_t *p_subpic,
     }
 
     /* Allocate the regions and draw them */
-    video_format_t fmt_region = RegionFormat( p_fmt_dst );
+    video_format_t fmt_region = RegionFormat( p_fmt_dst, p_sys->p_track );
     for( int i = 0; i < i_region; i++ )
     {
         subpicture_region_t *r;
@@ -610,6 +638,13 @@ static void SubpictureUpdate( subpicture_t *p_subpic,
 }
 
 #ifdef HAVE_ASS_COMPOSITOR
+static void ConvertColor( float rgb[3], ASS_ColorSource source, ASS_RegionRole role, void *p_track )
+{
+    /* Everything else already is sRGB */
+    if( source == ASS_COLOR_SCRIPT && role == ASS_ROLE_TYPESETTING )
+        ass_track_color_to_sdr( p_track, rgb );
+}
+
 static void CompositorClearPictures( decoder_sys_t *p_sys )
 {
     for( size_t i = 0; i < p_sys->i_pictures; i++ )
@@ -673,7 +708,7 @@ static void CompositorUpdate( decoder_sys_t *p_sys, subpicture_t *p_subpic,
     for( const ASS_Region *r = p_frame->regions; r; r = r->next )
         i_count++;
     struct region_picture *p_pictures = i_count ? vlc_alloc( i_count, sizeof(*p_pictures) ) : NULL;
-    video_format_t fmt_region = RegionFormat( p_fmt_dst );
+    video_format_t fmt_region = RegionFormat( p_fmt_dst, p_sys->p_track );
     fmt_region.i_chroma = VLC_CODEC_RGBA_PREMULTIPLIED;
     size_t i_pictures = 0;
 

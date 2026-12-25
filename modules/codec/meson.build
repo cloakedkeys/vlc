@@ -270,7 +270,7 @@ endif
 
 # Not available in released versions
 libass_c_args = []
-if libass_dep.found() and cc.has_header_symbol('ass/ass.h', 'ass_compositor_new',
+if libass_dep.found() and cc.has_header_symbol('ass/ass.h', 'ass_track_color_to_sdr',
                                                dependencies: libass_dep)
     libass_c_args += '-DHAVE_ASS_COMPOSITOR'
 endif
