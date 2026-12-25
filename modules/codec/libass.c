@@ -519,13 +519,15 @@ static video_format_t RegionFormat( const video_format_t *p_fmt_dst, const ASS_T
     fmt_region.color_range = COLOR_RANGE_FULL;
 
     /* The luminance of the video doesn't matter for subtitles. If it's set, this is the one
-     * of white on HDR displays, for outputs supporting this. */
+     * of white on HDR displays, for outputs supporting this. Dolby Vision always is HDR, but
+     * profile 5 has no transfer function. */
     memset( &fmt_region.mastering, 0, sizeof(fmt_region.mastering) );
     memset( &fmt_region.lighting, 0, sizeof(fmt_region.lighting) );
 #ifdef HAVE_ASS_COMPOSITOR
     if( p_track->ReferenceWhite > 0 &&
         ( p_fmt_dst->transfer == TRANSFER_FUNC_SMPTE_ST2084 ||
-          p_fmt_dst->transfer == TRANSFER_FUNC_HLG ) )
+          p_fmt_dst->transfer == TRANSFER_FUNC_HLG ||
+          p_fmt_dst->dovi.version_major > 0 ) )
         fmt_region.mastering.max_luminance = 10000 * VLC_CLIP( p_track->ReferenceWhite, 1, 10000 );
 #else
     VLC_UNUSED( p_track );
