@@ -159,6 +159,21 @@ static int Create( filter_t *p_filter )
     if( p_chroma->plane_count == 0 )
         return VLC_EGENERIC;
 
+    /* Pictures are passed through untouched, so the output format is the
+     * input format. A chain may offer a different fmt_out (its target, e.g.
+     * DX11 after a CPU filter): accepting it as is would report a format we
+     * do not produce, and the vout would then skip the conversion back. */
+    if( !es_format_IsSimilar( &p_filter->fmt_in, &p_filter->fmt_out ) )
+    {
+        if( !p_filter->b_allow_fmt_out_change )
+        {
+            msg_Err( p_filter, "Input and output format does not match" );
+            return VLC_EGENERIC;
+        }
+        es_format_Clean( &p_filter->fmt_out );
+        es_format_Copy( &p_filter->fmt_out, &p_filter->fmt_in );
+    }
+
     config_ChainParse( p_filter, CFG_PREFIX, ppsz_vfilter_options,
                        p_filter->p_cfg );
 
@@ -212,6 +227,10 @@ static int Create( filter_t *p_filter )
     };
     p_filter->ops = &filter_ops;
 
+    /* Same pictures out, so the same video context */
+    if( p_filter->vctx_in )
+        p_filter->vctx_out = vlc_video_context_Hold( p_filter->vctx_in );
+
     return VLC_SUCCESS;
 }
 
@@ -226,6 +245,8 @@ static void Destroy( filter_t *p_filter )
 
     if( p_sys->scene.p_pic )
         picture_Release( p_sys->scene.p_pic );
+    if( p_filter->vctx_out )
+        vlc_video_context_Release( p_filter->vctx_out );
     free( p_sys->psz_format );
     free( p_sys->psz_prefix );
     free( p_sys->psz_path );
