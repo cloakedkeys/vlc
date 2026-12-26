@@ -62,8 +62,9 @@ static void Destroy( vlc_object_t * );
 
 #define TEXT_SSA_COMPOSITOR N_("Let libass blend subtitles")
 #define LONGTEXT_SSA_COMPOSITOR N_("Subtitles are blended by libass, and only " \
-    "parts which have changed are converted again. By default, this is only used " \
-    "for HDR subtitles, and those with \"Color Match: Generic\". Experimental.")
+    "parts which have changed are converted again. This is faster, and needed for " \
+    "emoji with colors. \"Automatic\" only uses it for HDR subtitles, and those with " \
+    "\"Color Match: Generic\".")
 
 static const int pi_compositor_values[] = { -1, 0, 1 };
 static const char *const ppsz_compositor_texts[] = { N_("Automatic"), N_("Disable"), N_("Enable") };
@@ -80,7 +81,7 @@ vlc_module_begin ()
     set_callbacks( Create, Destroy )
     add_string("ssa-fontsdir", NULL, TEXT_SSA_FONTSDIR, NULL)
 #ifdef HAVE_ASS_COMPOSITOR
-    add_integer("ssa-compositor", -1, TEXT_SSA_COMPOSITOR, LONGTEXT_SSA_COMPOSITOR)
+    add_integer("ssa-compositor", 1, TEXT_SSA_COMPOSITOR, LONGTEXT_SSA_COMPOSITOR)
         change_integer_list( pi_compositor_values, ppsz_compositor_texts )
     add_bool("ssa-color-glyphs", true, TEXT_SSA_COLOR_GLYPHS, LONGTEXT_SSA_COLOR_GLYPHS)
 #endif
