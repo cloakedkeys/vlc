@@ -729,10 +729,6 @@ vlc_modules += {
     'enabled' : avcodec_dep.found(),
 }
 
-if get_option('libva').enabled() and get_option('avcodec').disabled()
-    error('-Dlibva=enabled and -Davcodec=disabled options are mutually exclusive. Use -Davcodec=disabled')
-endif
-
 libva_dep = dependency('libva', version: '>= 1.0', required: get_option('libva'))
 vlc_modules += {
     'name' : 'vaapi',
@@ -743,10 +739,7 @@ vlc_modules += {
         ),
     'dependencies' : [avcodec_dep, libva_dep, avutil_dep],
     'plugin_dir' : 'codec',
-    'enabled' : get_option('libva').require(
-        avcodec_dep.found() and avutil_dep.found(),
-        error_message: 'VAAPI requires avcodec').allowed() and
-        libva_dep.found()
+    'enabled' : avcodec_dep.found() and avutil_dep.found() and libva_dep.found(),
 }
 
 if host_system == 'windows'
@@ -1033,6 +1026,16 @@ vlc_modules += {
     'dependencies' : [dav1d_dep],
     'plugin_dir' : 'codec',
     'enabled' : dav1d_dep.found(),
+}
+
+# davs2 AVS2 decoder
+davs2_dep = dependency('davs2', required: get_option('davs2'))
+vlc_modules += {
+    'name' : 'davs2',
+    'sources' : files('davs2.c'),
+    'dependencies' : [davs2_dep, m_lib],
+    'plugin_dir' : 'codec',
+    'enabled' : davs2_dep.found(),
 }
 
 # tests
