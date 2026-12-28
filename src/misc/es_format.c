@@ -227,6 +227,10 @@ bool video_format_IsSimilar( const video_format_t *f1,
     if( f1->multiview_mode!= f2->multiview_mode )
        return false;
 
+    if( (f1->alpha_mode == ALPHA_MODE_PREMULTIPLIED) !=
+        (f2->alpha_mode == ALPHA_MODE_PREMULTIPLIED) )
+        return false;
+
     return true;
 }
 
@@ -257,6 +261,8 @@ void video_format_LogDifferences(struct vlc_logger *log,
 
     if( a->multiview_mode!= b->multiview_mode )
         vlc_debug(log, "'%s/%s' multiview_mode %d / %d", name_a, name_b, a->multiview_mode, b->multiview_mode);
+    if( a->alpha_mode != b->alpha_mode )
+        vlc_debug(log, "'%s/%s' alpha_mode %d / %d", name_a, name_b, a->alpha_mode, b->alpha_mode);
 }
 
 static const char *orient_to_string[] =
