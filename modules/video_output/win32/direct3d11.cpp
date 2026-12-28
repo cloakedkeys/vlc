@@ -1807,12 +1807,19 @@ static bool IsUploaded(const d3d11_quad_t *quad, const picture_t *pic)
     const picture_t *old = quad->uploaded;
     /* The core clones pictures for every frame, but clones share the pixels.
      * These can't be reused for another picture, as the quad holds the old one.
-     * BGRA is excluded because Blu-ray menus are redrawn in the same picture. */
-    return old != nullptr && old->p[0].p_pixels == pic->p[0].p_pixels &&
+     * Only VLC_CODEC_RGBA_PREMULTIPLIED (from immutable ASS_Frame buffers) is
+     * guaranteed not to be redrawn in-place across frames. */
+    return old != nullptr &&
+           pic->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED &&
            old->format.i_chroma == pic->format.i_chroma &&
+           old->p[0].p_pixels == pic->p[0].p_pixels &&
+           old->p[0].i_pitch  == pic->p[0].i_pitch &&
            old->format.i_width  == pic->format.i_width &&
            old->format.i_height == pic->format.i_height &&
-           pic->format.i_chroma != VLC_CODEC_BGRA;
+           old->format.i_x_offset == pic->format.i_x_offset &&
+           old->format.i_y_offset == pic->format.i_y_offset &&
+           old->format.i_visible_width  == pic->format.i_visible_width &&
+           old->format.i_visible_height == pic->format.i_visible_height;
 }
 
 static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_count,
