@@ -145,6 +145,7 @@ typedef struct vout_display_cfg {
  */
 typedef struct {
     const vlc_fourcc_t *subpicture_chromas; /* List of supported chromas for subpicture rendering. */
+    bool can_premultiplied_subpictures;     /* Supports ALPHA_MODE_PREMULTIPLIED subpicture regions. */
 } vout_display_info_t;
 
 /**
