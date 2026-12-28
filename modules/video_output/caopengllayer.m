@@ -571,6 +571,7 @@ static int Open (vout_display_t *vd,
         }
 
         vd->info.subpicture_chromas = spu_chromas;
+        vd->info.can_premultiplied_subpictures = true;
 
         static const struct vlc_display_operations ops = {
             .close = Close,

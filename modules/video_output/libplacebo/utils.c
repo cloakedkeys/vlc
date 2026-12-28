@@ -197,7 +197,6 @@ static const struct { vlc_fourcc_t fcc; struct fmt_desc desc; } formats[] = {
     { VLC_CODEC_RGB24,          {PACKED(3, 8, 0)} },
     { VLC_CODEC_BGR24,          {PACKED(3, 8, 0)} },
     { VLC_CODEC_RGBA,           {PACKED(4, 8, 0)} },
-    { VLC_CODEC_RGBA_PREMULTIPLIED, {PACKED(4, 8, 0)} },
     { VLC_CODEC_BGRX,           {PACKED(3, 8, 8)} },
     { VLC_CODEC_BGRA,           {PACKED(4, 8, 0)} },
 
@@ -434,7 +433,9 @@ struct pl_color_repr vlc_placebo_ColorRepr(const video_format_t *fmt)
 
     return (struct pl_color_repr) {
         .sys        = sys,
-        .alpha      = PL_ALPHA_PREMULTIPLIED,
+        .alpha      = fmt->alpha_mode == ALPHA_MODE_PREMULTIPLIED
+                        ? PL_ALPHA_PREMULTIPLIED
+                        : PL_ALPHA_INDEPENDENT,
         .levels     = unlikely(fmt->color_range == COLOR_RANGE_FULL)
                         ? PL_COLOR_LEVELS_PC
                         : PL_COLOR_LEVELS_TV,

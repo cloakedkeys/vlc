@@ -160,7 +160,6 @@ static int Open(vout_display_t *vd,
     // Hard-coded list of supported subtitle chromas (non-planar only!)
     static const vlc_fourcc_t subfmts[] = {
         VLC_CODEC_RGBA,
-        VLC_CODEC_RGBA_PREMULTIPLIED,
         VLC_CODEC_BGRA,
         VLC_CODEC_RGB555LE,
         VLC_CODEC_RGB565LE,
@@ -172,6 +171,7 @@ static int Open(vout_display_t *vd,
     };
 
     vd->info.subpicture_chromas = subfmts;
+    vd->info.can_premultiplied_subpictures = true;
     vd->ops = &ops;
 
     UpdateParams(vd);
@@ -221,10 +221,7 @@ static picture_t *ApplyOpacity(const picture_t *src, unsigned opacity)
     switch (src->format.i_chroma) {
     case VLC_CODEC_RGBA:
     case VLC_CODEC_BGRA:
-        first = 3;
-        break;
-    case VLC_CODEC_RGBA_PREMULTIPLIED:
-        first = 0;
+        first = src->format.alpha_mode == ALPHA_MODE_PREMULTIPLIED ? 0 : 3;
         break;
     default: // no alpha
         return NULL;
@@ -234,9 +231,10 @@ static picture_t *ApplyOpacity(const picture_t *src, unsigned opacity)
     if (!dst)
         return NULL;
 
+    opacity = __MIN(opacity, 255u);
     for (unsigned y = 0; y < src->format.i_height; y++) {
-        const uint8_t *in = &src->p[0].p_pixels[y * src->p[0].i_pitch];
-        uint8_t *out = &dst->p[0].p_pixels[y * dst->p[0].i_pitch];
+        const uint8_t *in = &src->p[0].p_pixels[(size_t)y * src->p[0].i_pitch];
+        uint8_t *out = &dst->p[0].p_pixels[(size_t)y * dst->p[0].i_pitch];
         for (unsigned x = 0; x < src->format.i_width; x++, in += 4, out += 4) {
             for (int c = 0; c < 4; c++)
                 out[c] = c < first ? in[c] : (in[c] * opacity + 127) / 255;
@@ -437,10 +435,6 @@ static void PictureRender(vout_display_t *vd, picture_t *pic,
             // cause tone mapping.
             if (!pl_color_space_is_hdr(&target.color))
                 sys->overlays[i].color.hdr = (struct pl_hdr_metadata) {0};
-            // Unlike for video, alpha of subpictures depends on the chroma
-            sys->overlays[i].repr.alpha =
-                r->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED
-                    ? PL_ALPHA_PREMULTIPLIED : PL_ALPHA_INDEPENDENT;
 
             sys->overlay_parts[i] = (struct pl_overlay_part) {
                 .src = {

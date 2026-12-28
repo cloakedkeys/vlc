@@ -435,6 +435,7 @@ HRESULT (D3D_CompilePixelShader)(vlc_object_t *o,
                                  const display_info_t *display,
                                  video_transfer_func_t transfer,
                                  bool src_full_range,
+                                 bool premultiplied,
                                  const d3d_format_t *dxgi_fmt,
                                  d3d_shader_blob pPSBlob[DXGI_MAX_RENDER_TARGET],
                                  size_t shader_views[DXGI_MAX_RENDER_TARGET])
@@ -648,8 +649,6 @@ HRESULT (D3D_CompilePixelShader)(vlc_object_t *o,
         if (src_full_range && !dst_full_range)
             msg_Warn(o, "unsupported display full range YUV on studio range RGB");
     }
-
-    const bool premultiplied = dxgi_fmt->fourcc == VLC_CODEC_RGBA_PREMULTIPLIED;
 
     HRESULT hr;
     hr = CompilePixelShaderBlob(o, feature_level,

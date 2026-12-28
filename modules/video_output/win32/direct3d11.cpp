@@ -160,7 +160,7 @@ typedef struct vout_display_sys_t
     d3d11_vertex_shader_t    flatVShader = {};
 
     // SPU
-    vlc_fourcc_t             pSubpictureChromas[3] = {};
+    vlc_fourcc_t             pSubpictureChromas[2] = {};
     d3d11_quad_t             regionQuad = {};
     d3d11_quad_t             premultipliedQuad = {};
     int                      d3dregion_count = 0;
@@ -685,9 +685,9 @@ static int OpenGeneric(vout_display_t *vd,
         sys->regionQuad.generic.textureFormat != NULL)
     {
         sys->pSubpictureChromas[0] = sys->regionQuad.generic.textureFormat->fourcc;
-        if (sys->premultipliedQuad.generic.textureFormat != NULL)
-            sys->pSubpictureChromas[1] = sys->premultipliedQuad.generic.textureFormat->fourcc;
         vd->info.subpicture_chromas = sys->pSubpictureChromas;
+        vd->info.can_premultiplied_subpictures =
+            sys->premultipliedQuad.generic.textureFormat != NULL;
     }
     else
         vd->info.subpicture_chromas = NULL;
@@ -1553,7 +1553,7 @@ static int SetupOutputFormat(vout_display_t *vd, video_format_t *fmt, vlc_video_
     sys->regionQuad.generic.textureFormat = GetBlendableFormat(vd, VLC_CODEC_RGBA);
     if (!sys->regionQuad.generic.textureFormat)
         sys->regionQuad.generic.textureFormat = GetBlendableFormat(vd, VLC_CODEC_BGRA);
-    sys->premultipliedQuad.generic.textureFormat = GetBlendableFormat(vd, VLC_CODEC_RGBA_PREMULTIPLIED);
+    sys->premultipliedQuad.generic.textureFormat = sys->regionQuad.generic.textureFormat;
 
     return VLC_SUCCESS;
 }
@@ -1598,6 +1598,7 @@ static int Direct3D11CreateFormatResources(vout_display_t *vd, const video_forma
     hr = D3D11_CompilePixelShaderBlob(vd, sys->d3d_dev,
                                   &sys->display, fmt->transfer,
                                   fmt->color_range == COLOR_RANGE_FULL,
+                                  false,
                                   &sys->picQuad, pPSBlob);
     if (FAILED(hr))
     {
@@ -1696,6 +1697,7 @@ static int Direct3D11CreateGenericResources(vout_display_t *vd)
         d3d_shader_blob pPSBlob[DXGI_MAX_RENDER_TARGET] = { };
         hr = D3D11_CompilePixelShaderBlob(vd, sys->d3d_dev,
                                       &sys->display, TRANSFER_FUNC_SRGB, true,
+                                      quad == &sys->premultipliedQuad,
                                       quad, pPSBlob);
         if (FAILED(hr))
         {
@@ -1807,12 +1809,20 @@ static bool IsUploaded(const d3d11_quad_t *quad, const picture_t *pic)
     const picture_t *old = quad->uploaded;
     /* The core clones pictures for every frame, but clones share the pixels.
      * These can't be reused for another picture, as the quad holds the old one.
-     * BGRA is excluded because Blu-ray menus are redrawn in the same picture. */
-    return old != nullptr && old->p[0].p_pixels == pic->p[0].p_pixels &&
+     * Only ALPHA_MODE_PREMULTIPLIED (from immutable ASS_Frame buffers) is
+     * guaranteed not to be redrawn in-place across frames. */
+    return old != nullptr &&
+           pic->format.alpha_mode == ALPHA_MODE_PREMULTIPLIED &&
+           old->format.alpha_mode == pic->format.alpha_mode &&
            old->format.i_chroma == pic->format.i_chroma &&
+           old->p[0].p_pixels == pic->p[0].p_pixels &&
+           old->p[0].i_pitch  == pic->p[0].i_pitch &&
            old->format.i_width  == pic->format.i_width &&
            old->format.i_height == pic->format.i_height &&
-           pic->format.i_chroma != VLC_CODEC_BGRA;
+           old->format.i_x_offset == pic->format.i_x_offset &&
+           old->format.i_y_offset == pic->format.i_y_offset &&
+           old->format.i_visible_width  == pic->format.i_visible_width &&
+           old->format.i_visible_height == pic->format.i_visible_height;
 }
 
 static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_count,
@@ -1861,7 +1871,7 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
         }
 
         const d3d11_quad_t &base_quad =
-            r->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED ?
+            r->p_picture->format.alpha_mode == ALPHA_MODE_PREMULTIPLIED ?
                 sys->premultipliedQuad : sys->regionQuad;
 
         for (int j = 0; j < sys->d3dregion_count && (*region)[i] == nullptr; j++) {
@@ -1870,6 +1880,7 @@ static int Direct3D11MapSubpicture(vout_display_t *vd, int *subpicture_region_co
             if (cache_quad != nullptr && cache_quad->picSys.texture[KNOWN_DXGI_INDEX]) {
                 cache_quad->picSys.texture[KNOWN_DXGI_INDEX]->GetDesc(&texDesc );
                 if (cache_quad->generic.textureFormat == base_quad.generic.textureFormat &&
+                    cache_quad->d3dpixelShader[0] == base_quad.d3dpixelShader[0] &&
                     texDesc.Width  == r->p_picture->format.i_width &&
                     texDesc.Height == r->p_picture->format.i_height) {
                     (*region)[i] = cache;

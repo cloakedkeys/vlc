@@ -60,11 +60,12 @@ static void Destroy( vlc_object_t * );
 
 #define TEXT_SSA_FONTSDIR   N_("Additional fonts directory")
 
+#ifdef HAVE_ASS_COMPOSITOR
 #define TEXT_SSA_COMPOSITOR N_("Let libass blend subtitles")
 #define LONGTEXT_SSA_COMPOSITOR N_("Subtitles are blended by libass, and only " \
     "parts which have changed are converted again. This is faster, and needed for " \
-    "emoji with colors. \"Automatic\" only uses it for HDR subtitles, and those with " \
-    "\"Color Match: Generic\".")
+    "emoji with colors. \"Automatic\" only uses it for HDR subtitles, subtitles with " \
+    "\"Color Match: Generic\", and SDR subtitles with a declared color space on HDR video.")
 
 static const int pi_compositor_values[] = { -1, 0, 1 };
 static const char *const ppsz_compositor_texts[] = { N_("Automatic"), N_("Disable"), N_("Enable") };
@@ -72,6 +73,7 @@ static const char *const ppsz_compositor_texts[] = { N_("Automatic"), N_("Disabl
 #define TEXT_SSA_COLOR_GLYPHS N_("Use colors of fonts")
 #define LONGTEXT_SSA_COLOR_GLYPHS N_("Show emoji with the colors of their font. " \
     "This requires that libass blends subtitles.")
+#endif
 
 vlc_module_begin ()
     set_shortname( N_("Subtitles (advanced)"))
@@ -119,6 +121,15 @@ typedef struct
         picture_t *p_picture;
     }              *p_pictures;
     size_t         i_pictures;
+    /* Last compositor render state, preserved across subpicture_t instances */
+    const subpicture_t *p_last_subpic;
+    unsigned       i_last_width;
+    unsigned       i_last_height;
+    unsigned       i_last_sar_num;
+    unsigned       i_last_sar_den;
+    bool           b_last_hdr;
+    bool           b_lazy_compositor;
+    bool           b_color_glyphs;
 #endif
 } decoder_sys_t;
 static void DecSysRelease( decoder_sys_t *p_sys );
@@ -197,6 +208,17 @@ static bool IsFontAttachment( const input_attachment_t *p_attach )
     return false;
 }
 
+#ifdef HAVE_ASS_COMPOSITOR
+static bool HasDeclaredSdrColorSpace( const ASS_Track *p_track )
+{
+    return p_track->TransferFunction == ASS_TRANSFER_LINEAR ||
+           p_track->ColorPrimaries == ASS_PRIMARIES_BT2020 ||
+           p_track->ColorPrimaries == ASS_PRIMARIES_DISPLAY_P3 ||
+           p_track->ColorPrimaries == ASS_PRIMARIES_BT601_525 ||
+           p_track->ColorPrimaries == ASS_PRIMARIES_BT601_625;
+}
+#endif
+
 /*****************************************************************************
  * Create: Open libass decoder.
  *****************************************************************************/
@@ -224,9 +246,17 @@ static int Create( vlc_object_t *p_this )
     p_sys->p_renderer = NULL;
     p_sys->p_track    = NULL;
 #ifdef HAVE_ASS_COMPOSITOR
-    p_sys->p_compositor = NULL;
-    p_sys->p_pictures   = NULL;
-    p_sys->i_pictures   = 0;
+    p_sys->p_compositor   = NULL;
+    p_sys->p_pictures     = NULL;
+    p_sys->i_pictures     = 0;
+    p_sys->p_last_subpic  = NULL;
+    p_sys->i_last_width   = 0;
+    p_sys->i_last_height  = 0;
+    p_sys->i_last_sar_num = 0;
+    p_sys->i_last_sar_den = 0;
+    p_sys->b_last_hdr     = false;
+    p_sys->b_lazy_compositor = false;
+    p_sys->b_color_glyphs = false;
 #endif
 
     /* Create libass library */
@@ -355,6 +385,10 @@ static int Create( vlc_object_t *p_this )
     /* Colors of other SDR scripts are supposed to match the video, whatever they declare */
     const bool b_generic = p_track->ColorMatch == ASS_COLOR_MATCH_GENERIC;
 
+    /* Emoji presentation preservation (Spec §5.2) requires libass >= 0x01705006 */
+    p_sys->b_color_glyphs = var_InheritBool( p_dec, "ssa-color-glyphs" ) &&
+                            ass_library_version() >= 0x01705006;
+
     const int64_t i_compositor = var_InheritInteger( p_dec, "ssa-compositor" );
     if( i_compositor > 0 || ( i_compositor < 0 && ( b_hdr || b_generic ) ) )
     {
@@ -368,8 +402,13 @@ static int Create( vlc_object_t *p_this )
             ass_compositor_set_color_func( p_sys->p_compositor, ConvertColor, p_track );
         else if( b_generic )
             ass_compositor_set_color_func( p_sys->p_compositor, ConvertGenericColor, p_track );
-        ass_track_set_feature( p_track, ASS_FEATURE_COLOR_GLYPHS,
-                               var_InheritBool( p_dec, "ssa-color-glyphs" ) );
+        ass_track_set_feature( p_track, ASS_FEATURE_COLOR_GLYPHS, p_sys->b_color_glyphs );
+    }
+    else if( i_compositor < 0 && HasDeclaredSdrColorSpace( p_track ) )
+    {
+        /* Spec §6.2 Row 3: defer compositor creation until an HDR target is seen,
+         * so SDR-on-SDR playback stays on ass_render_frame(). */
+        p_sys->b_lazy_compositor = true;
     }
 #endif
 
@@ -514,27 +553,36 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
     return VLCDEC_SUCCESS;
 }
 
+#ifdef HAVE_ASS_COMPOSITOR
+static bool IsHdrFormat( const video_format_t *p_fmt )
+{
+    /* Dolby Vision always is HDR, but profile 5 has no transfer function. */
+    return p_fmt->transfer == TRANSFER_FUNC_SMPTE_ST2084 ||
+           p_fmt->transfer == TRANSFER_FUNC_HLG ||
+           p_fmt->dovi.version_major > 0;
+}
+#endif
+
 static video_format_t RegionFormat( const video_format_t *p_fmt_dst, const ASS_Track *p_track )
 {
     video_format_t fmt_region = *p_fmt_dst;
     fmt_region.i_chroma   = VLC_CODEC_RGBA;
     fmt_region.i_x_offset = 0;
     fmt_region.i_y_offset = 0;
+    fmt_region.p_palette  = NULL;
+    fmt_region.alpha_mode = ALPHA_MODE_STRAIGHT;
     fmt_region.transfer = TRANSFER_FUNC_SRGB;
     fmt_region.primaries = COLOR_PRIMARIES_SRGB;
     fmt_region.space = COLOR_SPACE_SRGB;
     fmt_region.color_range = COLOR_RANGE_FULL;
 
     /* The luminance of the video doesn't matter for subtitles. If it's set, this is the one
-     * of white on HDR displays, for outputs supporting this. Dolby Vision always is HDR, but
-     * profile 5 has no transfer function. */
+     * of white on HDR displays, for outputs supporting this. */
     memset( &fmt_region.mastering, 0, sizeof(fmt_region.mastering) );
     memset( &fmt_region.lighting, 0, sizeof(fmt_region.lighting) );
+    memset( &fmt_region.dovi, 0, sizeof(fmt_region.dovi) );
 #ifdef HAVE_ASS_COMPOSITOR
-    if( p_track->ReferenceWhite > 0 &&
-        ( p_fmt_dst->transfer == TRANSFER_FUNC_SMPTE_ST2084 ||
-          p_fmt_dst->transfer == TRANSFER_FUNC_HLG ||
-          p_fmt_dst->dovi.version_major > 0 ) )
+    if( p_track->ReferenceWhite > 0 && IsHdrFormat( p_fmt_dst ) )
         fmt_region.mastering.max_luminance = 10000 * VLC_CLIP( p_track->ReferenceWhite, 1, 10000 );
 #else
     VLC_UNUSED( p_track );
@@ -577,6 +625,14 @@ static void SubpictureUpdate( subpicture_t *p_subpic,
     /* */
     const vlc_tick_t i_stream_date = p_spusys->i_pts + (cfg->pts - p_subpic->i_start);
 #ifdef HAVE_ASS_COMPOSITOR
+    if( !p_sys->p_compositor && p_sys->b_lazy_compositor && IsHdrFormat( p_fmt_dst ) )
+    {
+        p_sys->b_lazy_compositor = false;
+        p_sys->p_compositor = ass_compositor_new( p_sys->p_renderer, ASS_PIXFMT_RGBA8 );
+        if( p_sys->p_compositor )
+            ass_track_set_feature( p_sys->p_track, ASS_FEATURE_COLOR_GLYPHS,
+                                   p_sys->b_color_glyphs );
+    }
     if( p_sys->p_compositor )
     {
         CompositorUpdate( p_sys, p_subpic, p_fmt_dst, b_fmt_src || b_fmt_dst, i_stream_date );
@@ -754,13 +810,40 @@ static void CompositorUpdate( decoder_sys_t *p_sys, subpicture_t *p_subpic,
                               const video_format_t *p_fmt_dst, bool b_fmt_changed,
                               vlc_tick_t i_date )
 {
+    const bool b_hdr_dst = IsHdrFormat( p_fmt_dst );
+    const bool b_hdr_track = p_sys->p_track->TransferFunction == ASS_TRANSFER_PQ ||
+                             p_sys->p_track->TransferFunction == ASS_TRANSFER_HLG;
+    const bool b_generic = p_sys->p_track->ColorMatch == ASS_COLOR_MATCH_GENERIC;
+
+    /* Spec §6.2 Row 3: SDR scripts with declared primaries or Linear transfer
+     * convert on HDR video, while staying untouched on SDR video. */
+    if( !b_hdr_track && !b_generic && HasDeclaredSdrColorSpace( p_sys->p_track ) &&
+        b_hdr_dst != p_sys->b_last_hdr )
+    {
+        ass_compositor_set_color_func( p_sys->p_compositor,
+                                       b_hdr_dst ? ConvertGenericColor : NULL,
+                                       p_sys->p_track );
+    }
+
     int i_changed;
     const ASS_Frame *p_frame = ass_compositor_render( p_sys->p_compositor, p_sys->p_track,
                                                       MS_FROM_VLC_TICK( i_date ), &i_changed );
     if( !p_frame )
+    {
+        vlc_spu_regions_Clear( &p_subpic->regions );
+        p_sys->p_last_subpic = NULL;
+        p_sys->b_last_hdr = b_hdr_dst;
         return;
+    }
 
-    if( !i_changed && !b_fmt_changed &&
+    const bool b_cache_changed = p_sys->i_last_width != p_fmt_dst->i_visible_width ||
+                                 p_sys->i_last_height != p_fmt_dst->i_visible_height ||
+                                 p_sys->i_last_sar_num != p_fmt_dst->i_sar_num ||
+                                 p_sys->i_last_sar_den != p_fmt_dst->i_sar_den ||
+                                 p_sys->b_last_hdr != b_hdr_dst;
+
+    if( !i_changed && !b_fmt_changed && !b_cache_changed &&
+        p_sys->p_last_subpic == p_subpic &&
         (p_frame->regions != NULL) == !vlc_spu_regions_is_empty( &p_subpic->regions ) )
     {
         ass_frame_unref( p_frame );
@@ -771,16 +854,22 @@ static void CompositorUpdate( decoder_sys_t *p_sys, subpicture_t *p_subpic,
     p_subpic->i_original_picture_height = p_fmt_dst->i_visible_height;
     p_subpic->i_original_picture_width = p_fmt_dst->i_visible_width;
 
-    if( b_fmt_changed )
+    if( b_cache_changed )
         CompositorClearPictures( p_sys );
+    p_sys->i_last_width   = p_fmt_dst->i_visible_width;
+    p_sys->i_last_height  = p_fmt_dst->i_visible_height;
+    p_sys->i_last_sar_num = p_fmt_dst->i_sar_num;
+    p_sys->i_last_sar_den = p_fmt_dst->i_sar_den;
+    p_sys->b_last_hdr     = b_hdr_dst;
 
     size_t i_count = 0;
     for( const ASS_Region *r = p_frame->regions; r; r = r->next )
         i_count++;
     struct region_picture *p_pictures = i_count ? vlc_alloc( i_count, sizeof(*p_pictures) ) : NULL;
     video_format_t fmt_region = RegionFormat( p_fmt_dst, p_sys->p_track );
-    fmt_region.i_chroma = VLC_CODEC_RGBA_PREMULTIPLIED;
+    fmt_region.alpha_mode = ALPHA_MODE_PREMULTIPLIED;
     size_t i_pictures = 0;
+    size_t i_pushed = 0;
 
     for( const ASS_Region *r = p_frame->regions; r && p_pictures; r = r->next )
     {
@@ -802,12 +891,14 @@ static void CompositorUpdate( decoder_sys_t *p_sys, subpicture_t *p_subpic,
         p_region->i_y = r->dst_y;
         p_region->i_align = SUBPICTURE_ALIGN_TOP | SUBPICTURE_ALIGN_LEFT;
         vlc_spu_regions_push( &p_subpic->regions, p_region );
+        i_pushed++;
     }
     ass_frame_unref( p_frame );
 
     CompositorClearPictures( p_sys );
     p_sys->p_pictures = p_pictures;
     p_sys->i_pictures = i_pictures;
+    p_sys->p_last_subpic = ( i_pushed == i_count ) ? p_subpic : NULL;
 }
 #endif
 
@@ -815,6 +906,12 @@ static void SubpictureDestroy( subpicture_t *p_subpic )
 {
     libass_spu_updater_sys_t *p_spusys = p_subpic->updater.sys;
 
+#ifdef HAVE_ASS_COMPOSITOR
+    vlc_mutex_lock( &p_spusys->p_dec_sys->lock );
+    if( p_spusys->p_dec_sys->p_last_subpic == p_subpic )
+        p_spusys->p_dec_sys->p_last_subpic = NULL;
+    vlc_mutex_unlock( &p_spusys->p_dec_sys->lock );
+#endif
     DecSysRelease( p_spusys->p_dec_sys );
     free( p_spusys );
 }

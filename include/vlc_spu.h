@@ -69,6 +69,7 @@ VLC_API void spu_PutSubpicture( spu_t *, subpicture_t * );
  *
  * \param spu the subpicture unit instance
  * \param p_chroma_list is a list of supported chroma for the output (can be NULL)
+ * \param allow_premultiplied whether the output supports ALPHA_MODE_PREMULTIPLIED regions
  * \param p_fmt_dst is the format of the picture on which the return subpicture will be rendered.
  * \param p_fmt_src is the format of the original(source) video.
  * \param video_position position of the video inside the display or NULL to fit in p_fmt_dst
@@ -79,6 +80,7 @@ VLC_API void spu_PutSubpicture( spu_t *, subpicture_t * );
  * The returned value if non NULL must be released by subpicture_Delete().
  */
 VLC_API struct vlc_render_subpicture * spu_Render( spu_t *spu, const vlc_fourcc_t *p_chroma_list,
+                                   bool allow_premultiplied,
                                    const video_format_t *p_fmt_dst, const video_format_t *p_fmt_src,
                                    bool spu_in_full_window,
                                    const struct vout_display_place_t *video_position,
