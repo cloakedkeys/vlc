@@ -406,6 +406,7 @@ static int test_spu_premultiplied(spu_t *spu)
         { chroma_list, false, 2, ALPHA_MODE_STRAIGHT,      100, straight },
         { NULL,        false, 1, ALPHA_MODE_STRAIGHT,      100, straight },
         { NULL,        false, 2, ALPHA_MODE_STRAIGHT,      200, straight },
+        { NULL,        true,  1, ALPHA_MODE_STRAIGHT,      100, straight },
         { NULL,        true,  2, ALPHA_MODE_STRAIGHT,      200, straight },
     };
 

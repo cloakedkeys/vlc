@@ -376,6 +376,9 @@ typedef enum video_alpha_mode_t
 {
     ALPHA_MODE_UNDEF,
     ALPHA_MODE_STRAIGHT,
+    /** Premultiplied alpha. Once queued, ALPHA_MODE_PREMULTIPLIED subpicture
+     * pixel buffers (p_pixels) are immutable, so display backends (e.g. D3D11
+     * IsUploaded()) may skip texture re-uploads by buffer pointer identity. */
     ALPHA_MODE_PREMULTIPLIED,
 #define ALPHA_MODE_MAX ALPHA_MODE_PREMULTIPLIED
 } video_alpha_mode_t;

@@ -398,8 +398,17 @@ static filter_t *SpuRenderCreateAndLoadScale(vlc_object_t *object,
  * Convert ALPHA_MODE_PREMULTIPLIED RGBA/BGRA to ALPHA_MODE_STRAIGHT, for everything
  * which doesn't support premultiplied colors. Releases the source.
  */
-static picture_t *SpuUnpremultiply(picture_t *src)
+static picture_t *SpuUnpremultiply(spu_t *spu, picture_t *src)
 {
+    if (src->format.i_chroma != VLC_CODEC_RGBA &&
+        src->format.i_chroma != VLC_CODEC_BGRA)
+    {
+        msg_Err(spu, "cannot unpremultiply unsupported chroma %4.4s",
+                (const char *)&src->format.i_chroma);
+        picture_Release(src);
+        return NULL;
+    }
+
     video_format_t fmt = src->format;
     fmt.alpha_mode = ALPHA_MODE_STRAIGHT;
 
@@ -1227,10 +1236,10 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             picture_Hold(picture);
 
             if (unpremultiply)
-                picture = SpuUnpremultiply(picture);
+                picture = SpuUnpremultiply(spu, picture);
 
             /* Convert YUVP to YUVA/RGBA first for better scaling quality */
-            if (using_palette) {
+            if (picture && using_palette) {
                 filter_t *scale_yuvp = sys->scale_yuvp;
 
                 scale_yuvp->fmt_in.video = region->p_picture->format;

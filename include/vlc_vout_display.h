@@ -145,7 +145,11 @@ typedef struct vout_display_cfg {
  */
 typedef struct {
     const vlc_fourcc_t *subpicture_chromas; /* List of supported chromas for subpicture rendering. */
-    bool can_premultiplied_subpictures;     /* Supports ALPHA_MODE_PREMULTIPLIED subpicture regions. */
+    bool can_premultiplied_subpictures;     /* Supports ALPHA_MODE_PREMULTIPLIED subpicture regions.
+                                             * Pixel buffers (p_pixels) of ALPHA_MODE_PREMULTIPLIED
+                                             * subpictures are immutable once queued, so display
+                                             * backends (e.g. D3D11 IsUploaded()) may skip texture
+                                             * re-uploads by buffer pointer identity. */
 } vout_display_info_t;
 
 /**
