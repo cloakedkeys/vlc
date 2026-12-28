@@ -48,6 +48,8 @@ struct d3d11_quad_t
     {
         ReleaseD3D11PictureSys(&picSys);
         video_format_Clean(&quad_fmt);
+        if (uploaded != nullptr)
+            picture_Release(uploaded);
     }
 
     void Reset();
@@ -57,6 +59,7 @@ struct d3d11_quad_t
     d3d_quad_t                generic = {};
     video_format_t            quad_fmt = {};
     UINT                      resourceCount = 0;
+    picture_t                 *uploaded = nullptr; /* subpicture in the texture */
     Microsoft::WRL::ComPtr<ID3D11Buffer> vertexBuffer;
     Microsoft::WRL::ComPtr<ID3D11Buffer> indexBuffer;
     Microsoft::WRL::ComPtr<ID3D11Buffer> viewpointShaderConstant;
@@ -74,9 +77,10 @@ HRESULT D3D11_CompilePixelShaderBlob(vlc_object_t *,
                                  d3d11_device_t *, const display_info_t *,
                                  video_transfer_func_t,
                                  bool src_full_range,
+                                 bool premultiplied,
                                  const d3d11_quad_t *, d3d_shader_blob pPSBlob[DXGI_MAX_RENDER_TARGET]);
-#define D3D11_CompilePixelShaderBlob(a,b,c,d,e,f,g) \
-    D3D11_CompilePixelShaderBlob(VLC_OBJECT(a),b,c,d,e,f,g)
+#define D3D11_CompilePixelShaderBlob(a,b,c,d,e,f,g,h) \
+    D3D11_CompilePixelShaderBlob(VLC_OBJECT(a),b,c,d,e,f,g,h)
 HRESULT D3D11_SetQuadPixelShader(vlc_object_t *, d3d11_device_t *,
                                  bool sharp,
                                  d3d11_quad_t *quad, d3d_shader_blob pPSBlob[DXGI_MAX_RENDER_TARGET]);
