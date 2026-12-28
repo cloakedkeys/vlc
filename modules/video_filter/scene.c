@@ -163,15 +163,11 @@ static int Create( filter_t *p_filter )
      * input format. A chain may offer a different fmt_out (its target, e.g.
      * DX11 after a CPU filter): accepting it as is would report a format we
      * do not produce, and the vout would then skip the conversion back. */
-    if( !es_format_IsSimilar( &p_filter->fmt_in, &p_filter->fmt_out ) )
+    const bool b_fmt_diff = !es_format_IsSimilar( &p_filter->fmt_in, &p_filter->fmt_out );
+    if( b_fmt_diff && !p_filter->b_allow_fmt_out_change )
     {
-        if( !p_filter->b_allow_fmt_out_change )
-        {
-            msg_Err( p_filter, "Input and output format does not match" );
-            return VLC_EGENERIC;
-        }
-        es_format_Clean( &p_filter->fmt_out );
-        es_format_Copy( &p_filter->fmt_out, &p_filter->fmt_in );
+        msg_Err( p_filter, "Input and output format does not match" );
+        return VLC_EGENERIC;
     }
 
     config_ChainParse( p_filter, CFG_PREFIX, ppsz_vfilter_options,
@@ -219,6 +215,22 @@ static int Create( filter_t *p_filter )
         free( p_sys->psz_format );
         free( p_sys );
         return VLC_EGENERIC;
+    }
+
+    if( b_fmt_diff )
+    {
+        es_format_t fmt_out;
+        if( es_format_Copy( &fmt_out, &p_filter->fmt_in ) != VLC_SUCCESS )
+        {
+            image_HandlerDelete( p_sys->p_image );
+            free( p_sys->psz_path );
+            free( p_sys->psz_prefix );
+            free( p_sys->psz_format );
+            free( p_sys );
+            return VLC_ENOMEM;
+        }
+        es_format_Clean( &p_filter->fmt_out );
+        p_filter->fmt_out = fmt_out;
     }
 
     static const struct vlc_filter_operations filter_ops =
