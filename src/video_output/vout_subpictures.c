@@ -408,8 +408,8 @@ static picture_t *SpuUnpremultiply(picture_t *src)
     {
         for (unsigned y = 0; y < fmt.i_height; y++)
         {
-            const uint8_t *in = &src->p[0].p_pixels[y * src->p[0].i_pitch];
-            uint8_t *out = &dst->p[0].p_pixels[y * dst->p[0].i_pitch];
+            const uint8_t *in = &src->p[0].p_pixels[(size_t)y * src->p[0].i_pitch];
+            uint8_t *out = &dst->p[0].p_pixels[(size_t)y * dst->p[0].i_pitch];
 
             for (unsigned x = 0; x < fmt.i_width; x++, in += 4, out += 4)
             {
@@ -1186,10 +1186,18 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
         /* No filter can scale it */
         if (apply_scale)
             convert_chroma = true;
-        /* Prefer this, as nothing except for alpha has to be converted */
-        for (int i = 0; chroma_list[i]; i++) {
-            if (chroma_list[i] == VLC_CODEC_RGBA)
-                dst_chroma = VLC_CODEC_RGBA;
+        if (convert_chroma) {
+            /* Prefer RGBA (only alpha needs conversion); never target PRGA itself. */
+            vlc_fourcc_t fallback = 0;
+            for (int i = 0; chroma_list[i]; i++) {
+                if (chroma_list[i] == VLC_CODEC_RGBA) {
+                    fallback = VLC_CODEC_RGBA;
+                    break;
+                }
+                if (!fallback && chroma_list[i] != VLC_CODEC_RGBA_PREMULTIPLIED)
+                    fallback = chroma_list[i];
+            }
+            dst_chroma = fallback ? fallback : VLC_CODEC_RGBA;
         }
     }
 
@@ -1292,6 +1300,9 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
         if (subpicture_region_cache_IsValid(region)) {
             region_fmt     = *subpicture_region_cache_GetFormat(region);
             region_picture = subpicture_region_cache_GetPicture(region);
+        } else if (convert_chroma &&
+                   region_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED) {
+            return NULL;
         }
     }
 

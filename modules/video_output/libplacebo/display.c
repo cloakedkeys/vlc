@@ -234,9 +234,10 @@ static picture_t *ApplyOpacity(const picture_t *src, unsigned opacity)
     if (!dst)
         return NULL;
 
+    opacity = __MIN(opacity, 255u);
     for (unsigned y = 0; y < src->format.i_height; y++) {
-        const uint8_t *in = &src->p[0].p_pixels[y * src->p[0].i_pitch];
-        uint8_t *out = &dst->p[0].p_pixels[y * dst->p[0].i_pitch];
+        const uint8_t *in = &src->p[0].p_pixels[(size_t)y * src->p[0].i_pitch];
+        uint8_t *out = &dst->p[0].p_pixels[(size_t)y * dst->p[0].i_pitch];
         for (unsigned x = 0; x < src->format.i_width; x++, in += 4, out += 4) {
             for (int c = 0; c < 4; c++)
                 out[c] = c < first ? in[c] : (in[c] * opacity + 127) / 255;
