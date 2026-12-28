@@ -301,8 +301,8 @@ vlc_gl_sub_renderer_Prepare(struct vlc_gl_sub_renderer *sr,
             glr->tex_width  = (float) r->p_picture->format.i_visible_width  / glr->width;
             glr->tex_height = (float) r->p_picture->format.i_visible_height / glr->height;
             glr->alpha  = (float)r->i_alpha / 255;
-            glr->premultiplied = r->p_picture->format.i_chroma
-                              == VLC_CODEC_RGBA_PREMULTIPLIED;
+            glr->premultiplied = r->p_picture->format.alpha_mode
+                              == ALPHA_MODE_PREMULTIPLIED;
             glr->left   =  2.0 * (r->place.x                  ) / sr->output_width  - 1.0;
             glr->top    = -2.0 * (r->place.y                  ) / sr->output_height + 1.0;
             glr->right  =  2.0 * (r->place.x + r->place.width ) / sr->output_width  - 1.0;

@@ -160,7 +160,6 @@ static int Open(vout_display_t *vd,
     // Hard-coded list of supported subtitle chromas (non-planar only!)
     static const vlc_fourcc_t subfmts[] = {
         VLC_CODEC_RGBA,
-        VLC_CODEC_RGBA_PREMULTIPLIED,
         VLC_CODEC_BGRA,
         VLC_CODEC_RGB555LE,
         VLC_CODEC_RGB565LE,
@@ -172,6 +171,7 @@ static int Open(vout_display_t *vd,
     };
 
     vd->info.subpicture_chromas = subfmts;
+    vd->info.can_premultiplied_subpictures = true;
     vd->ops = &ops;
 
     UpdateParams(vd);
@@ -221,10 +221,7 @@ static picture_t *ApplyOpacity(const picture_t *src, unsigned opacity)
     switch (src->format.i_chroma) {
     case VLC_CODEC_RGBA:
     case VLC_CODEC_BGRA:
-        first = 3;
-        break;
-    case VLC_CODEC_RGBA_PREMULTIPLIED:
-        first = 0;
+        first = src->format.alpha_mode == ALPHA_MODE_PREMULTIPLIED ? 0 : 3;
         break;
     default: // no alpha
         return NULL;
@@ -438,10 +435,6 @@ static void PictureRender(vout_display_t *vd, picture_t *pic,
             // cause tone mapping.
             if (!pl_color_space_is_hdr(&target.color))
                 sys->overlays[i].color.hdr = (struct pl_hdr_metadata) {0};
-            // Unlike for video, alpha of subpictures depends on the chroma
-            sys->overlays[i].repr.alpha =
-                r->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED
-                    ? PL_ALPHA_PREMULTIPLIED : PL_ALPHA_INDEPENDENT;
 
             sys->overlay_parts[i] = (struct pl_overlay_part) {
                 .src = {

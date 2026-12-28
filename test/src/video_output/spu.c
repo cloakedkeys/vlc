@@ -191,7 +191,7 @@ static void test_reset_SPU(spu_t *spu)
 {
     video_format_t fmt;
     video_format_Init(&fmt, VLC_CODEC_RGBA);
-    assert(spu_Render(spu, NULL, &fmt, &fmt, true, NULL, INT64_MAX, INT64_MAX, false) == NULL);
+    assert(spu_Render(spu, NULL, false, &fmt, &fmt, true, NULL, INT64_MAX, INT64_MAX, false) == NULL);
 }
 
 static int spu_test_scale_x(int v, const video_format_t *fmt_out)
@@ -320,7 +320,7 @@ static int test_multiple_spu_render(spu_t *spu)
         for(int i = INTERNAL_SCALED; i<=EXTERNAL_SCALED; i++)
         {
             fprintf(stderr,"\n\ttesting %s scaling\n", i==INTERNAL_SCALED ? "internal" : "external");
-            output = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list,
+            output = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list, false,
                                 &fmt_out, &fmt_in, true, NULL,
                                 VLC_TICK_0, VLC_TICK_0, false);
             EXPECT(output->regions.size == 2);
@@ -360,13 +360,14 @@ failed:
 }
 
 static bool is_color(const struct subpicture_region_rendered *region, vlc_fourcc_t chroma,
-                     unsigned size, const uint8_t color[4])
+                     video_alpha_mode_t alpha_mode, unsigned size, const uint8_t color[4])
 {
     const video_format_t *fmt = &region->p_picture->format;
-    if (fmt->i_chroma != chroma || fmt->i_visible_width != size || fmt->i_visible_height != size)
+    if (fmt->i_chroma != chroma || fmt->alpha_mode != alpha_mode ||
+        fmt->i_visible_width != size || fmt->i_visible_height != size)
     {
-        fprintf(stderr, "got %4.4s " PRINTDIMFSTR "\n",
-                (const char *)&fmt->i_chroma, PRINTDIMARGS(*fmt));
+        fprintf(stderr, "got %4.4s alpha_mode=%d " PRINTDIMFSTR "\n",
+                (const char *)&fmt->i_chroma, fmt->alpha_mode, PRINTDIMARGS(*fmt));
         return false;
     }
     /* Scaling can change the outermost pixels */
@@ -389,27 +390,29 @@ static int test_spu_premultiplied(spu_t *spu)
 {
     static const uint8_t premultiplied[4] = { 100, 50, 10, 128 };
     static const uint8_t straight[4]      = { 199, 100, 20, 128 };
-    static const vlc_fourcc_t both[] = { VLC_CODEC_RGBA, VLC_CODEC_RGBA_PREMULTIPLIED, 0 };
 
     static const struct
     {
         const vlc_fourcc_t *chroma_list; /* NULL for internal scaling */
+        bool allow_premultiplied;
         unsigned scale;
-        vlc_fourcc_t chroma;
+        video_alpha_mode_t alpha_mode;
         unsigned size;
         const uint8_t *color;
     } tests[] = {
-        { both,         1,  VLC_CODEC_RGBA_PREMULTIPLIED,   100,    premultiplied },
-        { both,         2,  VLC_CODEC_RGBA_PREMULTIPLIED,   100,    premultiplied },
-        { chroma_list,  1,  VLC_CODEC_RGBA,                 100,    straight },
-        { chroma_list,  2,  VLC_CODEC_RGBA,                 100,    straight },
-        { NULL,         1,  VLC_CODEC_RGBA,                 100,    straight },
-        { NULL,         2,  VLC_CODEC_RGBA,                 200,    straight },
+        { chroma_list, true,  1, ALPHA_MODE_PREMULTIPLIED, 100, premultiplied },
+        { chroma_list, true,  2, ALPHA_MODE_PREMULTIPLIED, 100, premultiplied },
+        { chroma_list, false, 1, ALPHA_MODE_STRAIGHT,      100, straight },
+        { chroma_list, false, 2, ALPHA_MODE_STRAIGHT,      100, straight },
+        { NULL,        false, 1, ALPHA_MODE_STRAIGHT,      100, straight },
+        { NULL,        false, 2, ALPHA_MODE_STRAIGHT,      200, straight },
+        { NULL,        true,  2, ALPHA_MODE_STRAIGHT,      200, straight },
     };
 
     video_format_t fmt, fmt_in, fmt_out;
     video_format_Init(&fmt, 0);
-    video_format_Setup(&fmt, VLC_CODEC_RGBA_PREMULTIPLIED, 100, 100, 100, 100, 1, 1);
+    video_format_Setup(&fmt, VLC_CODEC_RGBA, 100, 100, 100, 100, 1, 1);
+    fmt.alpha_mode = ALPHA_MODE_PREMULTIPLIED;
     video_format_Init(&fmt_in, 0);
     video_format_Setup(&fmt_in, VLC_CODEC_RGBA, 960, 540, 960, 540, 1, 1);
 
@@ -444,12 +447,13 @@ static int test_spu_premultiplied(spu_t *spu)
         video_format_Copy(&fmt_out, &fmt_in);
         video_format_Setup(&fmt_out, VLC_CODEC_RGBA, 960 * tests[t].scale, 540 * tests[t].scale,
                            960 * tests[t].scale, 540 * tests[t].scale, 1, 1);
-        output = spu_Render(spu, tests[t].chroma_list, &fmt_out, &fmt_in, true, NULL,
+        output = spu_Render(spu, tests[t].chroma_list, tests[t].allow_premultiplied,
+                            &fmt_out, &fmt_in, true, NULL,
                             VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output != NULL);
         EXPECT(output->regions.size == 1);
         const struct subpicture_region_rendered *rendered = output->regions.data[0];
-        EXPECT(is_color(rendered, tests[t].chroma, tests[t].size, tests[t].color));
+        EXPECT(is_color(rendered, VLC_CODEC_RGBA, tests[t].alpha_mode, tests[t].size, tests[t].color));
         EXPECT_EQ_INT(rendered->place.width, 100 * tests[t].scale);
         EXPECT_EQ_INT(rendered->place.height, 100 * tests[t].scale);
         vlc_render_subpicture_Delete(output);
@@ -487,7 +491,7 @@ static int test_spu_scaling(spu_t *spu)
         subpicture_t *subpic = create_subtitle(100, 100, 1);
         EXPECT(subpic);
         spu_PutSubpicture(spu, subpic);
-        output0 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output0 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, &video_position,
                              VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output0);
@@ -498,7 +502,7 @@ static int test_spu_scaling(spu_t *spu)
         subpic = create_subtitle(100, 100, 1);
         EXPECT(subpic);
         spu_PutSubpicture(spu, subpic);
-        output1 = spu_Render(spu, chroma_list, &fmt_out, &fmt_in,
+        output1 = spu_Render(spu, chroma_list, false, &fmt_out, &fmt_in,
                             true, &video_position,
                             VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output1);
@@ -577,7 +581,7 @@ static int test_spu_scaling(spu_t *spu)
 
             fprintf(stderr,"\n\ttesting %s original picture dimensions\n",
                     i==INTERNAL_SCALED ? "internal" : "external");
-            output0 = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list,
+            output0 = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list, false,
                                  &fmt_out, &fmt_in, true, NULL,
                                  VLC_TICK_0, VLC_TICK_0, false);
             const struct subpicture_region_rendered *region = output0->regions.data[0];
@@ -627,7 +631,7 @@ static int test_spu_scaling(spu_t *spu)
             spu_PutSubpicture(spu, subpic);
 
             fprintf(stderr,"\n\ttesting %s scaling\n", i==INTERNAL_SCALED ? "internal" : "external");
-            output0 = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list,
+            output0 = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list, false,
                                  &fmt_out, &fmt_in, true, NULL,
                                  VLC_TICK_0, VLC_TICK_0, false);
             EXPECT(output0);
@@ -697,7 +701,7 @@ static int test_spu_align(spu_t *spu)
             spu_PutSubpicture(spu, subpic);
 
             fprintf(stderr,"\ttesting %s scaling\n", i==INTERNAL_SCALED ? "internal" : "external");
-            output0 = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list,
+            output0 = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list, false,
                                  &fmt_out, &fmt_in, true, NULL,
                                  VLC_TICK_0, VLC_TICK_0, false);
             EXPECT(output0);
@@ -767,7 +771,7 @@ static int test_text_rendering(spu_t *spu)
 
             fprintf(stderr,"\t%d origin %f %f absolute %d\n", __LINE__, updtregion->origin.x, updtregion->origin.y, updtregion->b_absolute);
             fprintf(stderr,"\ttesting %s scaling\n", i==INTERNAL_SCALED ? "internal" : "external");
-            output0 = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list,
+            output0 = spu_Render(spu, i == INTERNAL_SCALED ? NULL : chroma_list, false,
                                  &fmt_out, &fmt_in, true, NULL,
                                  VLC_TICK_0, VLC_TICK_0, false);
             EXPECT(output0);
@@ -826,7 +830,7 @@ static int test_spu_rescaling(spu_t *spu)
         srcregion->i_y = 50;
         spu_PutSubpicture(spu, subpic);
 
-        output0 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output0 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, NULL, VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output0);
         EXPECT(output0->regions.size);
@@ -834,7 +838,7 @@ static int test_spu_rescaling(spu_t *spu)
         fmt_out.i_visible_width = 1920/10;
         fmt_out.i_visible_height = 1080/10;
 
-        output1 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output1 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, NULL, VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output1);
         EXPECT(output1->regions.size);
@@ -896,7 +900,7 @@ static int test_spu_rescaling_text(spu_t *spu)
 
         spu_PutSubpicture(spu, subpic);
 
-        output0 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output0 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, NULL, VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output0);
         EXPECT(output0->regions.size);
@@ -909,7 +913,7 @@ static int test_spu_rescaling_text(spu_t *spu)
         fmt_out.i_visible_width /= 4;
         fmt_out.i_visible_height /= 4;
 
-        output1 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output1 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, NULL, VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output1);
         EXPECT(output1->regions.size);
@@ -950,7 +954,7 @@ static int test_spu_rescaling_text(spu_t *spu)
         spu_PutSubpicture(spu, subpic);
 
         updtregion->b_in_window = true;
-        output0 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output0 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, &video_position, VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output0);
         EXPECT(output0->regions.size);
@@ -966,7 +970,7 @@ static int test_spu_rescaling_text(spu_t *spu)
 
         /* video_position but not in_window */
         updtregion->b_in_window = false;
-        output1 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output1 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, &video_position, VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output1);
         EXPECT(output1->regions.size);
@@ -1023,7 +1027,7 @@ static int test_spu_crop(spu_t *spu)
 
         spu_PutSubpicture(spu, subpic);
 
-        output0 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output0 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, NULL, VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output0);
         EXPECT(output0->regions.size == 1);
@@ -1072,7 +1076,7 @@ static int test_spu_crop(spu_t *spu)
 
         spu_PutSubpicture(spu, subpic);
 
-        output0 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output0 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, &video_position,
                              VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output0);
@@ -1086,7 +1090,7 @@ static int test_spu_crop(spu_t *spu)
 
         srcregion->b_in_window = true;
 
-        output1 = spu_Render(spu, NULL, &fmt_out, &fmt_in,
+        output1 = spu_Render(spu, NULL, false, &fmt_out, &fmt_in,
                              true, &video_position,
                              VLC_TICK_0, VLC_TICK_0, false);
         EXPECT(output1);

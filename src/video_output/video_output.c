@@ -1254,6 +1254,7 @@ static picture_t *FilterPictureInteractive(vout_thread_sys_t *sys)
 
 static vlc_render_subpicture *RenderSPUs(vout_thread_sys_t *sys,
                                 const vlc_fourcc_t *subpicture_chromas,
+                                bool allow_premultiplied,
                                 const video_format_t *spu_frame,
                                 vlc_tick_t system_now, vlc_tick_t render_subtitle_date,
                                 bool ignore_osd, bool spu_in_full_window,
@@ -1262,7 +1263,7 @@ static vlc_render_subpicture *RenderSPUs(vout_thread_sys_t *sys,
     if (unlikely(sys->spu == NULL))
         return NULL;
     return spu_Render(sys->spu,
-                      subpicture_chromas, spu_frame,
+                      subpicture_chromas, allow_premultiplied, spu_frame,
                       sys->display->source, spu_in_full_window, video_position,
                       system_now, render_subtitle_date,
                       ignore_osd);
@@ -1445,7 +1446,7 @@ static int PrerenderPicture(vout_thread_sys_t *sys, picture_t *filtered,
     picture_t *todisplay = filtered;
     picture_t *snap_pic = todisplay;
     if (!vd_does_blending && blending_before_converter && sys->spu_blend) {
-        vlc_render_subpicture *subpic = RenderSPUs(sys, NULL, &fmt_spu_rot,
+        vlc_render_subpicture *subpic = RenderSPUs(sys, NULL, false, &fmt_spu_rot,
                                           system_now, render_subtitle_date,
                                           do_snapshot, spu_in_full_window, video_place);
         if (subpic) {
@@ -1495,7 +1496,7 @@ static int PrerenderPicture(vout_thread_sys_t *sys, picture_t *filtered,
 
     if (!vd_does_blending && !blending_before_converter && sys->spu_blend)
     {
-        vlc_render_subpicture *subpic = RenderSPUs(sys, NULL, &fmt_spu_rot,
+        vlc_render_subpicture *subpic = RenderSPUs(sys, NULL, false, &fmt_spu_rot,
                                           system_now, render_subtitle_date,
                                           do_snapshot, spu_in_full_window, video_place);
         if (subpic)
@@ -1507,7 +1508,9 @@ static int PrerenderPicture(vout_thread_sys_t *sys, picture_t *filtered,
 
     *out_pic = todisplay;
     if (vd_does_blending)
-        *out_subpic = RenderSPUs(sys, vd->info.subpicture_chromas, &fmt_spu_rot,
+        *out_subpic = RenderSPUs(sys, vd->info.subpicture_chromas,
+                                 vd->info.can_premultiplied_subpictures,
+                                 &fmt_spu_rot,
                                  system_now, render_subtitle_date,
                                  false, spu_in_full_window, video_place);
     else

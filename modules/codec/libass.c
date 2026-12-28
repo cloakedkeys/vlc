@@ -846,7 +846,7 @@ static void CompositorUpdate( decoder_sys_t *p_sys, subpicture_t *p_subpic,
         i_count++;
     struct region_picture *p_pictures = i_count ? vlc_alloc( i_count, sizeof(*p_pictures) ) : NULL;
     video_format_t fmt_region = RegionFormat( p_fmt_dst, p_sys->p_track );
-    fmt_region.i_chroma = VLC_CODEC_RGBA_PREMULTIPLIED;
+    fmt_region.alpha_mode = ALPHA_MODE_PREMULTIPLIED;
     size_t i_pictures = 0;
 
     for( const ASS_Region *r = p_frame->regions; r && p_pictures; r = r->next )

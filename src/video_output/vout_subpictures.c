@@ -395,13 +395,13 @@ static filter_t *SpuRenderCreateAndLoadScale(vlc_object_t *object,
 }
 
 /**
- * Convert VLC_CODEC_RGBA_PREMULTIPLIED to VLC_CODEC_RGBA, for everything which
- * doesn't support premultiplied colors. Releases the source.
+ * Convert ALPHA_MODE_PREMULTIPLIED RGBA/BGRA to ALPHA_MODE_STRAIGHT, for everything
+ * which doesn't support premultiplied colors. Releases the source.
  */
 static picture_t *SpuUnpremultiply(picture_t *src)
 {
     video_format_t fmt = src->format;
-    fmt.i_chroma = VLC_CODEC_RGBA;
+    fmt.alpha_mode = ALPHA_MODE_STRAIGHT;
 
     picture_t *dst = picture_NewFromFormat(&fmt);
     if (dst != NULL)
@@ -1023,6 +1023,7 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
                             subpicture_region_t *region,
                             const spu_scale_t scale_size, bool apply_scale,
                             const vlc_fourcc_t *chroma_list,
+                            bool allow_premultiplied,
                             const unsigned output_x, const unsigned output_y,
                             const unsigned output_width, const unsigned output_height,
                             const spu_area_t *subtitle_area, size_t subtitle_area_count,
@@ -1182,27 +1183,17 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
     }
 
     vlc_fourcc_t dst_chroma = chroma_list[0];
-    if (region->p_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED) {
-        /* No filter can scale it */
-        if (apply_scale)
-            convert_chroma = true;
-        if (convert_chroma) {
-            /* Prefer RGBA (only alpha needs conversion); never target PRGA itself. */
-            vlc_fourcc_t fallback = 0;
-            for (int i = 0; chroma_list[i]; i++) {
-                if (chroma_list[i] == VLC_CODEC_RGBA) {
-                    fallback = VLC_CODEC_RGBA;
-                    break;
-                }
-                if (!fallback && chroma_list[i] != VLC_CODEC_RGBA_PREMULTIPLIED)
-                    fallback = chroma_list[i];
-            }
-            dst_chroma = fallback ? fallback : VLC_CODEC_RGBA;
-        }
-    }
+    const bool is_premultiplied =
+        region->p_picture->format.alpha_mode == ALPHA_MODE_PREMULTIPLIED;
+    /* No scaling filter handles premultiplied alpha, and vouts must opt in */
+    const bool unpremultiply = is_premultiplied &&
+                               (apply_scale || !allow_premultiplied || convert_chroma);
+    if (unpremultiply && !convert_chroma)
+        dst_chroma = region->p_picture->format.i_chroma;
 
     /* Scale from rendered size to destination size */
-    if ((apply_scale && (scale_size.w != SCALE_UNIT || scale_size.h != SCALE_UNIT)) || convert_chroma)
+    if ((apply_scale && (scale_size.w != SCALE_UNIT || scale_size.h != SCALE_UNIT)) ||
+        convert_chroma || unpremultiply)
     {
         /* Destroy the cache if unusable */
         if (subpicture_region_cache_IsValid(region)) {
@@ -1218,7 +1209,10 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             if (changed_palette)
                 is_changed = true;
 
-            if (convert_chroma && cachefmt->i_chroma != dst_chroma)
+            if ((convert_chroma || unpremultiply) && cachefmt->i_chroma != dst_chroma)
+                is_changed = true;
+
+            if (unpremultiply && cachefmt->alpha_mode == ALPHA_MODE_PREMULTIPLIED)
                 is_changed = true;
 
             if (is_changed) {
@@ -1232,8 +1226,7 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
             picture_t *picture = region->p_picture;
             picture_Hold(picture);
 
-            if (convert_chroma &&
-                picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED)
+            if (unpremultiply)
                 picture = SpuUnpremultiply(picture);
 
             /* Convert YUVP to YUVA/RGBA first for better scaling quality */
@@ -1300,8 +1293,7 @@ static struct subpicture_region_rendered *SpuRenderRegion(spu_t *spu,
         if (subpicture_region_cache_IsValid(region)) {
             region_fmt     = *subpicture_region_cache_GetFormat(region);
             region_picture = subpicture_region_cache_GetPicture(region);
-        } else if (convert_chroma &&
-                   region_picture->format.i_chroma == VLC_CODEC_RGBA_PREMULTIPLIED) {
+        } else if (unpremultiply) {
             return NULL;
         }
     }
@@ -1425,6 +1417,7 @@ static vlc_render_subpicture *SpuRenderSubpictures(spu_t *spu,
                                           size_t i_subpicture,
                                           const spu_render_entry_t *p_entries,
                                           const vlc_fourcc_t *chroma_list,
+                                          bool allow_premultiplied,
                                           const video_format_t *fmt_dst,
                                           const video_format_t *fmt_src,
                                           bool spu_in_full_window,
@@ -1581,7 +1574,7 @@ static vlc_render_subpicture *SpuRenderSubpictures(spu_t *spu,
             output_last_ptr = SpuRenderRegion(spu, &area,
                             &forced_subpic, entry->channel_order,
                             region, scale, !external_scale,
-                            chroma_list,
+                            chroma_list, allow_premultiplied,
                             output_x, output_y, output_width, output_height,
                             subtitle_area, subtitle_area_count,
                             subpic->b_subtitle ? render_subtitle_date : system_now);
@@ -2305,6 +2298,7 @@ static int SubSourceGenerate( filter_t *p_filter, void *opaque )
 
 vlc_render_subpicture *spu_Render(spu_t *spu,
                          const vlc_fourcc_t *chroma_list,
+                         bool allow_premultiplied,
                          const video_format_t *fmt_dst,
                          const video_format_t *fmt_src,
                          bool spu_in_full_window,
@@ -2436,6 +2430,7 @@ vlc_render_subpicture *spu_Render(spu_t *spu,
     vlc_render_subpicture *render = SpuRenderSubpictures(spu,
                                                 subpicture_count, subpicture_array,
                                                 chroma_list,
+                                                external_scale && allow_premultiplied,
                                                 fmt_dst,
                                                 fmt_src,
                                                 spu_in_full_window,

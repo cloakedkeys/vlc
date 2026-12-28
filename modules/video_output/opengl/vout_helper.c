@@ -70,7 +70,6 @@ struct vout_display_opengl_t {
 
 static const vlc_fourcc_t gl_subpicture_chromas[] = {
     VLC_CODEC_RGBA,
-    VLC_CODEC_RGBA_PREMULTIPLIED,
     0
 };
 

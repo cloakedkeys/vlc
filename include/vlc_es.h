@@ -372,6 +372,14 @@ typedef enum video_color_range_t
 #define COLOR_RANGE_MAX    COLOR_RANGE_LIMITED
 } video_color_range_t;
 
+typedef enum video_alpha_mode_t
+{
+    ALPHA_MODE_UNDEF,
+    ALPHA_MODE_STRAIGHT,
+    ALPHA_MODE_PREMULTIPLIED,
+#define ALPHA_MODE_MAX ALPHA_MODE_PREMULTIPLIED
+} video_alpha_mode_t;
+
 /**
  * video format description
  */
@@ -398,6 +406,7 @@ struct video_format_t
     video_transfer_func_t transfer;                   /**< transfer function */
     video_color_space_t space;                        /**< YCbCr color space */
     video_color_range_t color_range;            /**< 0-255 instead of 16-235 */
+    video_alpha_mode_t alpha_mode;       /**< straight vs premultiplied alpha */
     video_chroma_location_t chroma_location;      /**< YCbCr chroma location */
 
     video_multiview_mode_t multiview_mode;        /** Multiview mode, 2D, 3D */
